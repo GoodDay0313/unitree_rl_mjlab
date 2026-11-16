@@ -453,3 +453,4 @@ reference implementations for custom sensor development.
 
    raycast_sensor
    rgbd_camera
+   tactile_foot_sensor

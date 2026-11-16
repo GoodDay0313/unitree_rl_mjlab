@@ -8,6 +8,12 @@ Upcoming version (not yet released)
 Added
 ^^^^^
 
+- Added ``TactileFootSensor``, which spreads each foot's net contact force over a
+  set of sole taxels by ray-cast gap and facing, after TactileStep, and optionally
+  matches the foot's centre of pressure. ``tactile_foot_features`` and
+  ``tactile_foot_taxels`` expose it as observations, and the
+  ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` task adds both to the flat G1 velocity
+  task. See :ref:`tactile_foot_sensor`.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.

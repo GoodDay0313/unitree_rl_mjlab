@@ -19,6 +19,14 @@ from mjlab.sensor.raycast_sensor import RingPatternCfg as RingPatternCfg
 from mjlab.sensor.sensor import Sensor as Sensor
 from mjlab.sensor.sensor import SensorCfg as SensorCfg
 from mjlab.sensor.sensor_context import SensorContext as SensorContext
+from mjlab.sensor.tactile_foot_sensor import TactileFootData as TactileFootData
+from mjlab.sensor.tactile_foot_sensor import (
+  TactileFootSensor as TactileFootSensor,
+)
+from mjlab.sensor.tactile_foot_sensor import (
+  TactileFootSensorCfg as TactileFootSensorCfg,
+)
+from mjlab.sensor.tactile_foot_sensor import TaxelPatternCfg as TaxelPatternCfg
 from mjlab.sensor.terrain_height_sensor import TerrainHeightData as TerrainHeightData
 from mjlab.sensor.terrain_height_sensor import (
   TerrainHeightSensor as TerrainHeightSensor,

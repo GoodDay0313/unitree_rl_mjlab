@@ -12,6 +12,8 @@ object and observes it.
 The [G1 execution walkthrough and crawling plan](G1_EXECUTION_FLOW_AND_CRAWLING.md)
 follows one example from task import through PPO and maps the required changes
 for floor-based movement.
+The [tactile foot guide](TACTILE_FOOT.md) adds sole taxels and a tactile
+observation to the flat G1 task.
 
 ## What is reinforcement learning?
 

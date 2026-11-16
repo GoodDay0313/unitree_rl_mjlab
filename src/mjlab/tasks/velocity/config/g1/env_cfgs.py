@@ -20,6 +20,8 @@ from mjlab.sensor import (
   ObjRef,
   RayCastSensorCfg,
   RingPatternCfg,
+  TactileFootSensorCfg,
+  TaxelPatternCfg,
   TerrainHeightSensorCfg,
 )
 from mjlab.tasks.velocity import mdp
@@ -275,5 +277,35 @@ def unitree_g1_flat_box_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   )
   cfg.observations["actor"].terms["box_displacement"] = box_obs
   cfg.observations["critic"].terms["box_displacement"] = box_obs
+
+  return cfg
+
+
+def unitree_g1_flat_tactile_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
+  """Flat G1 velocity task plus sole taxels and a tactile observation."""
+  cfg = unitree_g1_flat_env_cfg(play=play)
+
+  # 1. Add the sensor. The foot sites sit on the sole plane, under the foot's
+  # collision capsules, so a 0.18 m x 0.06 m grid at 2 cm gives 40 taxels per foot.
+  feet = ("left", "right")
+  tactile_cfg = TactileFootSensorCfg(
+    name="foot_tactile",
+    frame=tuple(ObjRef(type="site", name=f"{s}_foot", entity="robot") for s in feet),
+    contact_bodies=tuple(f"{s}_ankle_roll_link" for s in feet),
+    contact_secondary=ContactMatch(mode="body", pattern="terrain"),
+    pattern=TaxelPatternCfg(size=(0.18, 0.06), resolution=0.02),
+    include_geom_groups=(0,),
+  )
+  cfg.scene.sensors = (cfg.scene.sensors or ()) + (tactile_cfg,)
+
+  # 2. Observe it. Both groups get four numbers per foot: force over body weight,
+  # contact-area ratio and the centre of pressure. The actor input grows by 8, so
+  # checkpoints from the plain flat task are not compatible.
+  tactile_obs = ObservationTermCfg(
+    func=envs_mdp.tactile_foot_features,
+    params={"sensor_name": "foot_tactile"},
+  )
+  cfg.observations["actor"].terms["foot_tactile"] = tactile_obs
+  cfg.observations["critic"].terms["foot_tactile"] = tactile_obs
 
   return cfg

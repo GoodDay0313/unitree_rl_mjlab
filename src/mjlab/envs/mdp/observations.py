@@ -8,7 +8,7 @@ import torch
 
 from mjlab.entity import Entity
 from mjlab.managers.scene_entity_config import SceneEntityCfg
-from mjlab.sensor import BuiltinSensor, RayCastSensor
+from mjlab.sensor import BuiltinSensor, RayCastSensor, TactileFootSensor
 
 if TYPE_CHECKING:
   from mjlab.envs import ManagerBasedRlEnv
@@ -161,3 +161,72 @@ def height_scan(
 
   miss_mask = data.distances < 0
   return torch.where(miss_mask, torch.full_like(heights, miss_value), heights)
+
+
+##
+# Tactile.
+##
+
+
+def _body_weight(env: ManagerBasedRlEnv, asset_cfg: SceneEntityCfg) -> float:
+  asset: Entity = env.scene[asset_cfg.name]
+  mass = env.sim.mj_model.body_subtreemass[asset.indexing.root_body_id]
+  return float(mass) * abs(float(env.sim.mj_model.opt.gravity[2]))
+
+
+def tactile_foot_features(
+  env: ManagerBasedRlEnv,
+  sensor_name: str,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+  max_force_ratio: float = 1.5,
+  min_force_ratio: float = 0.05,
+) -> torch.Tensor:
+  """Compressed tactile features per foot, after TactileStep (arXiv 2609.28959).
+
+  Per foot: net normal force over body weight clipped to ``[0, max_force_ratio]``,
+  contact-area ratio in ``[0, 1]``, and the centre of pressure normalized by the
+  taxel layout's half extents and clipped to ``[-1, 1]``. The centre of pressure is
+  zeroed while the normalized force is below ``min_force_ratio``.
+
+  Args:
+    env: The environment.
+    sensor_name: Name of a TactileFootSensor in the scene.
+    asset_cfg: Entity whose total weight normalizes the force.
+    max_force_ratio: Upper clip on force over body weight.
+    min_force_ratio: Force over body weight below which a foot counts as unloaded.
+
+  Returns:
+    Tensor of shape [B, F * 4], foot-major: force, area, cop_x, cop_y.
+  """
+  sensor: TactileFootSensor = env.scene[sensor_name]
+  data = sensor.data
+  force = (data.normal_force / _body_weight(env, asset_cfg)).clamp(0.0, max_force_ratio)
+  half_extent = data.taxel_pos_b.abs().amax(dim=0).clamp_min(1e-6)
+  cop = (data.cop_b / half_extent).clamp(-1.0, 1.0)
+  cop = torch.where(
+    (force >= min_force_ratio).unsqueeze(-1), cop, torch.zeros_like(cop)
+  )
+  features = torch.cat(
+    [force.unsqueeze(-1), data.contact_area.clamp(0.0, 1.0).unsqueeze(-1), cop], dim=-1
+  )
+  return features.flatten(start_dim=1)
+
+
+def tactile_foot_taxels(
+  env: ManagerBasedRlEnv,
+  sensor_name: str,
+  asset_cfg: SceneEntityCfg = _DEFAULT_ASSET_CFG,
+) -> torch.Tensor:
+  """Raw taxel forces over body weight.
+
+  Args:
+    env: The environment.
+    sensor_name: Name of a TactileFootSensor in the scene.
+    asset_cfg: Entity whose total weight normalizes the forces.
+
+  Returns:
+    Tensor of shape [B, F * N], foot-major.
+  """
+  sensor: TactileFootSensor = env.scene[sensor_name]
+  taxels = sensor.data.taxel_force / _body_weight(env, asset_cfg)
+  return taxels.flatten(start_dim=1)
