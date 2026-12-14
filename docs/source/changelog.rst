@@ -14,6 +14,21 @@ Added
   ``tactile_foot_taxels`` expose it as observations, and the
   ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` task adds both to the flat G1 velocity
   task. See :ref:`tactile_foot_sensor`.
+- Added ``mjlab.sensor.footrix_layout`` with the taxel layout of the PaXini
+  PX-FOOTRIX insole (154 taxels: heel 47, midfoot 41, forefoot 66) in the hardware
+  driver's taxel order, and ``footrix_taxel_points`` to place it in a foot frame.
+  ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` now uses it instead of a 10 x 4 grid,
+  so simulated taxel ``i`` is the real sensor's taxel ``i``.
+- Added ``play --foxglove True``, which streams the FOOTRIX taxels of the first
+  environment to Foxglove over a WebSocket (port 8766) with the same topics,
+  message fields and foot drawing as the real PaXini driver, under
+  ``/sim/<foot>/``. ``--foxglove-mcap`` also records them. Needs the new
+  ``foxglove`` extra (``uv sync --extra foxglove``).
+- Added ``scripts/demos/tactile_tilt.py``, which holds the G1 by the pelvis and
+  leans it left, right, forward and back while streaming its taxels to Foxglove,
+  to check the taxel directions by eye without a trained policy.
+  ``--topic-prefix ""`` publishes under the real driver's topic names so a
+  Foxglove layout made for the robot shows the sim unchanged.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.

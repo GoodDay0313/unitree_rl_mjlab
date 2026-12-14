@@ -1,0 +1,55 @@
+{
+  "configById": {
+    "Image!simleft": {
+      "imageMode": {
+        "imageTopic": "/sim/left_foot/image"
+      },
+      "cameraState": {},
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point"
+      }
+    },
+    "Image!simright": {
+      "imageMode": {
+        "imageTopic": "/sim/right_foot/image"
+      },
+      "cameraState": {},
+      "followMode": "follow-pose",
+      "scene": {},
+      "transforms": {},
+      "topics": {},
+      "layers": {},
+      "publish": {
+        "type": "point"
+      }
+    },
+    "RawMessages!simphase": {
+      "topicPath": "/sim/phase",
+      "diffEnabled": false,
+      "diffMethod": "custom",
+      "diffTopicPath": "",
+      "showFullMessageForDiff": false,
+      "expansion": "all"
+    }
+  },
+  "globalVariables": {},
+  "userNodes": {},
+  "playbackConfig": {
+    "speed": 1
+  },
+  "layout": {
+    "direction": "column",
+    "splitPercentage": 92,
+    "first": {
+      "direction": "row",
+      "first": "Image!simleft",
+      "second": "Image!simright"
+    },
+    "second": "RawMessages!simphase"
+  }
+}

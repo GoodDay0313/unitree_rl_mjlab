@@ -95,6 +95,10 @@ docs = [
 cu130 = ["torch>=2.14.0"]
 cu126 = ["torch>=2.14.0"]
 cpu = ["torch>=2.14.0"]
+foxglove = [
+  "foxglove-sdk>=0.32.2",
+  "opencv-python-headless>=5.1.0.95",
+]
 
 [tool.uv]
 conflicts = [

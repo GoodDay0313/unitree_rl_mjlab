@@ -19,7 +19,7 @@ from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from mjlab.utils.os import get_wandb_checkpoint_path
 from mjlab.utils.torch import configure_torch_backends
 from mjlab.utils.wrappers import VideoRecorder
-from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
+from mjlab.viewer import EnvProtocol, NativeMujocoViewer, ViserPlayViewer
 from mjlab.viewer.viser.viewer import CheckpointManager, format_time_ago
 
 
@@ -51,6 +51,15 @@ class PlayConfig:
   """Disable all termination conditions (useful for viewing motions with dummy agents)."""
   log_root: str = "logs/rsl_rl"
   """Root directory under which experiment logs are written."""
+  foxglove: bool = False
+  """Stream the tactile foot sensor of the first environment to Foxglove, drawn
+  like the real PaXini driver. Needs ``uv sync --extra foxglove``."""
+  foxglove_port: int = 8766
+  """Foxglove WebSocket port (foxglove_bridge on the robot side uses 8765)."""
+  foxglove_newtons_per_count: float = 0.5
+  """Newtons per raw taxel count when converting sim forces to driver counts."""
+  foxglove_mcap: str | None = None
+  """Also record the Foxglove topics to this MCAP file."""
 
   # Internal flag used by demo script.
   _demo_mode: tyro.conf.Suppress[bool] = False
@@ -279,6 +288,31 @@ def run_play(task_id: str, cfg: PlayConfig):
         run_status=wandb_run.state,
       )
 
+  viewer_env: EnvProtocol = env
+  if cfg.foxglove:
+    # Optional dependency (the foxglove extra), so imported only when asked for.
+    try:
+      from mjlab.viewer.tactile_foxglove import (
+        FoxgloveEnvWrapper,
+        TactileFoxglovePublisher,
+      )
+    except ImportError as e:
+      raise ImportError(
+        "--foxglove needs the foxglove extra: uv sync --extra foxglove"
+      ) from e
+
+    publisher = TactileFoxglovePublisher(
+      env,
+      port=cfg.foxglove_port,
+      newtons_per_count=cfg.foxglove_newtons_per_count,
+      mcap_path=cfg.foxglove_mcap,
+    )
+    print(
+      f"[INFO]: Foxglove: connect to ws://127.0.0.1:{cfg.foxglove_port}, topics "
+      + ", ".join(f"/sim/{name}/image" for name in publisher.names)
+    )
+    viewer_env = FoxgloveEnvWrapper(env, publisher)
+
   # Handle "auto" viewer selection.
   if cfg.viewer == "auto":
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
@@ -288,13 +322,13 @@ def run_play(task_id: str, cfg: PlayConfig):
     resolved_viewer = cfg.viewer
 
   if resolved_viewer == "native":
-    NativeMujocoViewer(env, policy).run()
+    NativeMujocoViewer(viewer_env, policy).run()
   elif resolved_viewer == "viser":
-    ViserPlayViewer(env, policy, checkpoint_manager=ckpt_manager).run()
+    ViserPlayViewer(viewer_env, policy, checkpoint_manager=ckpt_manager).run()
   else:
     raise RuntimeError(f"Unsupported viewer backend: {resolved_viewer}")
 
-  env.close()
+  viewer_env.close()
 
 
 def main():

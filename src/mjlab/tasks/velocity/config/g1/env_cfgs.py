@@ -23,6 +23,7 @@ from mjlab.sensor import (
   TactileFootSensorCfg,
   TaxelPatternCfg,
   TerrainHeightSensorCfg,
+  footrix_taxel_points,
 )
 from mjlab.tasks.velocity import mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
@@ -286,14 +287,17 @@ def unitree_g1_flat_tactile_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
   cfg = unitree_g1_flat_env_cfg(play=play)
 
   # 1. Add the sensor. The foot sites sit on the sole plane, under the foot's
-  # collision capsules, so a 0.18 m x 0.06 m grid at 2 cm gives 40 taxels per foot.
+  # collision capsules. The taxels are those of the PaXini PX-FOOTRIX insole on the
+  # real robot, 154 per foot in the hardware driver's order, so taxel i here is
+  # taxel i of the driver's `<sensor_name>/taxels` topic. The layout is 207 mm by
+  # 75 mm and centred on the site, matching the G1 sole (206 mm by 72 mm).
   feet = ("left", "right")
   tactile_cfg = TactileFootSensorCfg(
     name="foot_tactile",
     frame=tuple(ObjRef(type="site", name=f"{s}_foot", entity="robot") for s in feet),
     contact_bodies=tuple(f"{s}_ankle_roll_link" for s in feet),
     contact_secondary=ContactMatch(mode="body", pattern="terrain"),
-    pattern=TaxelPatternCfg(size=(0.18, 0.06), resolution=0.02),
+    pattern=TaxelPatternCfg(points=footrix_taxel_points()),
     include_geom_groups=(0,),
   )
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (tactile_cfg,)

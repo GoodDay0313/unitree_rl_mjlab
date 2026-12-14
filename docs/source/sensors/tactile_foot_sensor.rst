@@ -122,6 +122,62 @@ grid (``size``, ``resolution``, ``offset``) or at explicit ``points``:
 Put the frame on the sole plane. If the frame sits above the sole, the constant
 offset cancels in the weights, but ``taxel_gap`` then includes it.
 
+PaXini FOOTRIX insole
+^^^^^^^^^^^^^^^^^^^^^
+
+``mjlab.sensor.footrix_layout`` holds the layout of the PaXini PX-FOOTRIX insole
+used on the real G1, copied from the hardware driver
+(``locomanip_deploy/src/hardware/paxini_sensor``). Its 154 taxels keep the driver's
+order: the heel (47), midfoot (41) and forefoot (66) modules concatenated, each in
+register order. ``MODULE_SLICES`` gives each module's index range.
+
+.. code-block:: python
+
+    from mjlab.sensor import TaxelPatternCfg, footrix_taxel_points
+
+    TaxelPatternCfg(points=footrix_taxel_points())
+
+``footrix_taxel_points`` maps the driver's millimetre coordinates (x across the
+foot, y toward the toes) to a foot frame with x to the toes and y to the left: foot
+x is driver y, centred on the middle of the layout's length, and foot y is minus
+driver x. The driver does not state which way its x points; ``mirror=True`` flips
+it. Both feet use the same, unmirrored layout, as on the hardware. Simulated taxel
+forces are in newtons, while the driver publishes raw counts.
+
+Foxglove
+^^^^^^^^
+
+``play --foxglove True`` streams the first environment's FOOTRIX taxels to Foxglove,
+so the simulated and real insoles can be compared side by side. It publishes, for
+each foot site (``left_foot``, ``right_foot``), the topics of the real driver under
+``/sim/<foot>/``:
+
+.. list-table::
+   :header-rows: 1
+
+   * - Topic
+     - Content
+   * - ``taxels``
+     - ``(154, 3)`` in raw counts: sim force over ``--foxglove-newtons-per-count``
+       (default 0.5), rounded and clipped to 0..255. Fx and Fy are zero.
+   * - ``module_forces``
+     - ``(3, 3)`` heel, midfoot and forefoot resultants in newtons.
+   * - ``wrench``
+     - Their sum in newtons.
+   * - ``taxel_forces``
+     - Sim only: ``(154,)`` taxel forces in newtons.
+   * - ``image``
+     - The driver's foot drawing, taxel ``i`` at driver position ``i``.
+
+The JSON messages keep the ROS field names, so ``/sim/left_foot/taxels.data[14]``
+and ``/paxini_0/taxels.data[14]`` are the same Fz. No ROS is needed:
+
+.. code-block:: bash
+
+    uv sync --extra foxglove
+    uv run play Mjlab-Velocity-Flat-Tactile-Unitree-G1 --agent zero --foxglove True
+    # Foxglove: open connection ws://127.0.0.1:8766, Image panel on /sim/left_foot/image.
+
 
 Observations
 ------------

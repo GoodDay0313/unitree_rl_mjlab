@@ -9,7 +9,7 @@ import torch
 from conftest import get_test_device, make_scene_and_sim
 
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.sensor import ObjRef, TactileFootSensorCfg, TaxelPatternCfg
+from mjlab.sensor import ObjRef, TactileFootSensorCfg, TaxelPatternCfg, footrix_layout
 from mjlab.sensor.tactile_foot_sensor import (
   TactileFootSensor,
   TactileModel,
@@ -231,6 +231,29 @@ def test_unloaded_foot_reads_zero(device):
   assert data.cop_b.abs().sum().item() == 0.0 and data.contact_area.sum().item() == 0.0
 
 
+def test_footrix_points_keep_the_driver_order_and_fit_the_g1_sole():
+  points = footrix_layout.footrix_taxel_points()
+  assert footrix_layout.COUNTS == (47, 41, 66)
+  assert len(points) == footrix_layout.NUM_TAXELS == 154
+  # Taxel i is driver taxel i: driver (x, y) mm -> foot (y - centre, -x) m.
+  for m, (_, module) in enumerate(footrix_layout.MODULES):
+    first = footrix_layout.MODULE_SLICES[m].start
+    for i, (x_mm, y_mm) in enumerate(module):
+      fx, fy = points[first + i]
+      assert fx == pytest.approx((y_mm - footrix_layout.LENGTH_CENTER_MM) * 1e-3)
+      assert fy == pytest.approx(-x_mm * 1e-3)
+  xy = torch.tensor(points)
+  # Heel module behind the forefoot module, toes along +x.
+  heel, _, fore = (xy[s] for s in footrix_layout.MODULE_SLICES)
+  assert heel[:, 0].max() < fore[:, 0].min()
+  # Centred on the G1 foot site: within the sole capsules, which span
+  # x in [-0.104, 0.102] and y in [-0.036, 0.036] around the site, to 2 mm.
+  assert xy[:, 0].min() > -0.106 and xy[:, 0].max() < 0.104
+  assert xy[:, 1].abs().max() < 0.038
+  mirrored = torch.tensor(footrix_layout.footrix_taxel_points(mirror=True))
+  torch.testing.assert_close(mirrored, xy * torch.tensor([1.0, -1.0]))
+
+
 @pytest.mark.slow
 def test_g1_tactile_task_observes_both_feet() -> None:
   cfg = unitree_g1_flat_tactile_env_cfg()
@@ -248,7 +271,7 @@ def test_g1_tactile_task_observes_both_feet() -> None:
 
   sensor: TactileFootSensor = env.scene["foot_tactile"]
   data = sensor.data
-  assert data.taxel_force.shape == (2, 2, 40)
+  assert data.taxel_force.shape == (2, 2, footrix_layout.NUM_TAXELS)
   torch.testing.assert_close(
     data.taxel_force.sum(dim=-1), data.normal_force, rtol=1e-4, atol=1e-3
   )
