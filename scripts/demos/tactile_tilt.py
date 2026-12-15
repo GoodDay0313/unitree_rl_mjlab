@@ -17,8 +17,10 @@ Run with:
   uv sync --extra foxglove
   uv run python scripts/demos/tactile_tilt.py
 
-Then in Foxglove open a connection to ws://127.0.0.1:8766 and add Image panels on
-/sim/left_foot/image and /sim/right_foot/image. /sim/phase names the current tilt.
+Then in Foxglove open a connection to ws://127.0.0.1:8766 and import the layout
+scripts/demos/tactile_tilt_foxglove.json (layout menu > Import from file...). It
+shows /sim/left_foot/image and /sim/right_foot/image, and /sim/phase names the
+current tilt.
 """
 
 from __future__ import annotations

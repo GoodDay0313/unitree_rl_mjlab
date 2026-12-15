@@ -44,7 +44,7 @@
   },
   "layout": {
     "direction": "column",
-    "splitPercentage": 92,
+    "splitPercentage": 82,
     "first": {
       "direction": "row",
       "first": "Image!simleft",

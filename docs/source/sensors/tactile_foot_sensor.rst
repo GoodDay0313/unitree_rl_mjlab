@@ -176,7 +176,8 @@ and ``/paxini_0/taxels.data[14]`` are the same Fz. No ROS is needed:
 
     uv sync --extra foxglove
     uv run play Mjlab-Velocity-Flat-Tactile-Unitree-G1 --agent zero --foxglove True
-    # Foxglove: open connection ws://127.0.0.1:8766, Image panel on /sim/left_foot/image.
+    # Foxglove: open connection ws://127.0.0.1:8766, then layout menu >
+    # Import from file... > scripts/demos/tactile_tilt_foxglove.json
 
 
 Observations

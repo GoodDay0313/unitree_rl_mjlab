@@ -77,8 +77,13 @@ uv run play Mjlab-Velocity-Flat-Tactile-Unitree-G1 --checkpoint-file <model.pt> 
   --foxglove True --foxglove-mcap sim_tactile.mcap
 ```
 
-In Foxglove, open a connection to `ws://127.0.0.1:8766` and add an Image panel on
-`/sim/left_foot/image` and `/sim/right_foot/image`.
+In Foxglove, open a connection to `ws://127.0.0.1:8766` (use `127.0.0.1`; the
+server does not listen on `localhost`'s IPv6 address). Then open the layout menu at
+the top right, choose **Import from file…** and pick
+[`scripts/demos/tactile_tilt_foxglove.json`](../../scripts/demos/tactile_tilt_foxglove.json).
+It shows `/sim/left_foot/image` and `/sim/right_foot/image` side by side, with the
+tilt demo's `/sim/phase` below them (empty under `play`). Foxglove keeps the
+imported layout in your account, so this is needed only once.
 
 To check the directions by eye without a trained policy, run the tilt demo. It
 holds the robot by the pelvis and leans it flat, left, right, forward and back for

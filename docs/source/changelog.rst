@@ -29,6 +29,8 @@ Added
   to check the taxel directions by eye without a trained policy.
   ``--topic-prefix ""`` publishes under the real driver's topic names so a
   Foxglove layout made for the robot shows the sim unchanged.
+  ``scripts/demos/tactile_tilt_foxglove.json`` is a Foxglove layout with both
+  feet side by side, for Foxglove's "Import from file".
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.
