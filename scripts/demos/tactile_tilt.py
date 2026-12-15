@@ -6,9 +6,11 @@ Without a trained policy the G1 falls within seconds, so holding the pelvis is
 what keeps the feet on the ground long enough to look.
 
 What to expect in Foxglove, with the same image convention as the real PaXini
-driver (toes up, the foot's left on the image's left):
+driver (toes up, driver x to the image's right; driver x is the foot's left, so
+the image shows the sole as seen from below):
 
-- lean left: the left foot carries more, and both feet load their left edge;
+- lean left: the left foot carries more, and both feet load their left edge,
+  which is on the image's right;
 - lean right: the mirror image;
 - lean forward: load moves toward the toes (image top);
 - lean back: load moves to the heel (image bottom).

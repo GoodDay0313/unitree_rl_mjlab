@@ -83,6 +83,12 @@ Changed
 Fixed
 ^^^^^
 
+- ``footrix_taxel_points`` now puts the driver's x on the foot's left, so simulated
+  FOOTRIX taxels sit on the same side of the sole as the real insole's. On a rosbag
+  of the real G1 the insoles' centre of pressure across the foot followed the ankle
+  roll torque with the wrong sign under the old mapping. ``mirror=True`` gives the
+  old mapping. Policies trained on ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` see
+  the sign of the lateral centre of pressure flip.
 - The PACE helper normalizes Conda's environment-directory aliases so the
   ``anaconda3`` module does not fail with ``MultipleKeysError`` on first setup.
 - ``posture`` and ``variable_posture`` now pair each joint with its own ``std`` when

@@ -283,13 +283,13 @@ def test_footrix_points_keep_the_driver_order_and_fit_the_g1_sole():
   points = footrix_layout.footrix_taxel_points()
   assert footrix_layout.COUNTS == (47, 41, 66)
   assert len(points) == footrix_layout.NUM_TAXELS == 154
-  # Taxel i is driver taxel i: driver (x, y) mm -> foot (y - centre, -x) m.
+  # Taxel i is driver taxel i: driver (x, y) mm -> foot (y - centre, x) m.
   for m, (_, module) in enumerate(footrix_layout.MODULES):
     first = footrix_layout.MODULE_SLICES[m].start
     for i, (x_mm, y_mm) in enumerate(module):
       fx, fy = points[first + i]
       assert fx == pytest.approx((y_mm - footrix_layout.LENGTH_CENTER_MM) * 1e-3)
-      assert fy == pytest.approx(-x_mm * 1e-3)
+      assert fy == pytest.approx(x_mm * 1e-3)
   xy = torch.tensor(points)
   # Heel module behind the forefoot module, toes along +x.
   heel, _, fore = (xy[s] for s in footrix_layout.MODULE_SLICES)

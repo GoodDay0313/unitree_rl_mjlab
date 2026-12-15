@@ -16,10 +16,18 @@ the toes, y to the left and z up, which is how the G1 ``left_foot`` and
 
 - foot x = driver y, shifted so the middle of the layout's length sits on the
   frame origin;
-- foot y = -driver x, i.e. driver x is taken to point to the foot's right when
-  the sole is seen from above. The driver does not document the sign; the layout
-  is close to mirror-symmetric across the foot, so the choice mostly decides which
-  side each index lands on. Pass ``mirror=True`` to flip it.
+- foot y = driver x, i.e. driver x points to the foot's left when the sole is
+  seen from above, on both insoles.
+
+The driver does not document the sign of its x, and the layout is close to
+mirror-symmetric across the foot, so the sign only decides which side each index
+lands on. It was measured on the flat-ground rosbag of the real G1 (Dec 14 2026):
+the ankle roll motor holds the moment of the sole load about the ankle, so its
+torque must follow minus the centre of pressure across the foot times the load.
+With driver x to the foot's left, the insoles give a correlation of -0.82 (left)
+and -0.58 (right) with that torque, as the simulated foot does; with the opposite
+sign they give +0.82 and +0.58. Along the foot the insoles agree with the ankle
+pitch torque (+0.91, +0.87). ``mirror=True`` gives the opposite sign.
 """
 
 from __future__ import annotations
@@ -112,13 +120,13 @@ def footrix_taxel_points(
   The order is the driver's taxel order (heel, midfoot, forefoot modules).
 
   Args:
-    mirror: Take driver x as pointing to the foot's left instead of its right.
+    mirror: Take driver x as pointing to the foot's right instead of its left.
     offset: Extra (x, y) shift of the whole layout in the foot frame, in metres.
 
   Returns:
     One ``(x, y)`` per taxel, ``NUM_TAXELS`` in all.
   """
-  side = 1.0 if mirror else -1.0
+  side = -1.0 if mirror else 1.0
   return tuple(
     (
       (y_mm - LENGTH_CENTER_MM) * 1e-3 + offset[0],

@@ -140,9 +140,11 @@ register order. ``MODULE_SLICES`` gives each module's index range.
 
 ``footrix_taxel_points`` maps the driver's millimetre coordinates (x across the
 foot, y toward the toes) to a foot frame with x to the toes and y to the left: foot
-x is driver y, centred on the middle of the layout's length, and foot y is minus
-driver x. The driver does not state which way its x points; ``mirror=True`` flips
-it. Both feet use the same, unmirrored layout, as on the hardware. Simulated taxel
+x is driver y, centred on the middle of the layout's length, and foot y is driver
+x. The driver does not state which way its x points. It was measured on a rosbag of
+the real G1: the centre of pressure across each insole only follows the ankle roll
+torque, as it must, with driver x to the foot's left. ``mirror=True`` flips it.
+Both feet use the same, unmirrored layout, as on the hardware. Simulated taxel
 forces are in newtons, while the driver publishes raw counts.
 
 ``mjlab.sensor.footrix_calibration`` holds what was measured on the real G1:

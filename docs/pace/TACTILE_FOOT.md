@@ -93,8 +93,9 @@ holds the robot by the pelvis and leans it flat, left, right, forward and back f
 uv run python scripts/demos/tactile_tilt.py
 ```
 
-Leaning left loads the left foot more and the left edge of both soles (image left),
-forward moves the load toward the toes (image top), back toward the heel.
+Leaning left loads the left foot more and the left edge of both soles. The driver's
+image shows the sole as seen from below, so the foot's left edge is on the image's
+right. Forward moves the load toward the toes (image top), back toward the heel.
 
 The real sensor, from `locomanip_deploy`:
 
@@ -113,8 +114,9 @@ Open that in a second Foxglove window and put `/left_foot/image` beside
 Things to check with the real insole:
 
 - **Side.** Lean the robot (or press the insole) toward its left. Both images should
-  load the same side. If they are mirrored, use `footrix_taxel_points(mirror=True)`
-  in `unitree_g1_flat_tactile_env_cfg`.
+  load the same side. On the Dec 14 flat bag the ankle roll torque puts driver x
+  on the foot's left (see `footrix_layout.py`); if a remounted insole disagrees,
+  use `footrix_taxel_points(mirror=True)` in `unitree_g1_flat_tactile_env_cfg`.
 - **Scale.** `--foxglove-newtons-per-count` (default 0.41, measured; see below)
   turns sim newtons into counts.
 - **Shear.** The sim has none, so its shear lines and readout stay at zero.
