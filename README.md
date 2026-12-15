@@ -231,6 +231,7 @@ directories.
 | Velocity-specific MDP implementations | [`src/mjlab/tasks/velocity/mdp/`](src/mjlab/tasks/velocity/mdp) |
 | G1 policy network and PPO parameters | [`rl_cfg.py`](src/mjlab/tasks/velocity/config/g1/rl_cfg.py) |
 | Add your own environment | [Environment guide](docs/pace/ADDING_ENVIRONMENTS.md) |
+| Tactile foot sensor, Foxglove, insole calibration, real-to-sim replay | [Tactile and real-to-sim guide](GUIDE.md) |
 | Imported revision and branch history | [Source notes](docs/UPSTREAM.md) |
 
 The framework is from [mujocolab/mjlab](https://github.com/mujocolab/mjlab), under

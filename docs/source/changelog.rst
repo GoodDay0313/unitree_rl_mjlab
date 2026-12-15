@@ -40,6 +40,12 @@ Added
   from a new bag. ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` uses the profile, and
   the Foxglove streams now default to 0.41 N per count instead of 0.5. The
   ``foxglove`` extra also installs ``mcap`` and ``mcap-ros2-support`` to read bags.
+- Added ``scripts/demos/real_to_sim_replay.py``, which replays a rosbag of the
+  real G1 in physics (recorded joint positions on the real PD gains, the recorded
+  torques as feedforward, and a logged pelvis assist toward a pose rebuilt from the
+  IMU and the loaded foot) and saves each foot's ground reaction force, centre of
+  pressure and FOOTRIX taxel forces next to the real insoles'. ``GUIDE.md`` lists
+  the commands for the tactile sensor, Foxglove, calibration and this replay.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.
