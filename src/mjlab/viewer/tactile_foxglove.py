@@ -12,7 +12,8 @@ Units follow the hardware topics:
 
 - ``taxels``: ``(154, 3)`` in raw counts, like the driver. The sim force of each
   taxel is divided by ``newtons_per_count``, rounded and clipped to 0..255. The
-  driver notes one summed Fz count is roughly 0.3 to 0.7 N; the default is 0.5.
+  default is the 0.41 N per count measured on the G1
+  (``mjlab.sensor.footrix_calibration``).
   The simulator distributes normal force only, so Fx and Fy are zero.
 - ``module_forces``: ``(3, 3)`` heel, midfoot and forefoot resultants in newtons.
 - ``wrench``: their sum, in newtons.
@@ -35,7 +36,7 @@ import numpy as np
 from foxglove.channels import RawImageChannel
 from foxglove.messages import RawImage, Timestamp
 
-from mjlab.sensor import TactileFootSensor, footrix_layout
+from mjlab.sensor import TactileFootSensor, footrix_calibration, footrix_layout
 
 FONT = cv2.FONT_HERSHEY_SIMPLEX
 
@@ -230,7 +231,7 @@ class TactileFoxglovePublisher:
     host: str = "127.0.0.1",
     rate_hz: float = 30.0,
     scale: float = 100.0,
-    newtons_per_count: float = 0.5,
+    newtons_per_count: float = footrix_calibration.NEWTONS_PER_COUNT,
     mcap_path: str | None = None,
     topic_prefix: str = "/sim",
   ) -> None:

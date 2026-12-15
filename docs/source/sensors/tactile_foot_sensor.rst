@@ -69,7 +69,8 @@ Each step, for each foot:
    ``TaxelPatternCfg.inset`` inside the foot so a touching taxel still hits.
 3. **Weights.** A taxel's weight is its facing term (sole normal against surface
    normal) to the power ``normal_power``, times ``exp(-gap / gap_decay)``. The
-   weights are normalized to the normal force.
+   weights are normalized to the normal force. ``sole_profile``, if set, adds a
+   fixed height per taxel to its gap, for a sole that is not flat.
 4. **Compliance.** Each taxel is blended with the mean of its ``num_neighbors``
    nearest taxels by ``diffusion``, then rescaled so the total is unchanged.
 5. **Centre of pressure.** With ``model="resultant_wrench"`` the distribution is
@@ -143,6 +144,25 @@ x is driver y, centred on the middle of the layout's length, and foot y is minus
 driver x. The driver does not state which way its x points; ``mirror=True`` flips
 it. Both feet use the same, unmirrored layout, as on the hardware. Simulated taxel
 forces are in newtons, while the driver publishes raw counts.
+
+``mjlab.sensor.footrix_calibration`` holds what was measured on the real G1:
+``NEWTONS_PER_COUNT`` (0.41 N per raw count, from the robot's weight while it walks;
+good to about 30%) and ``SOLE_PROFILE``, a height per taxel for ``sole_profile``.
+On flat ground every ray-cast gap is equal, so a flat sole spreads the load over
+every taxel; the fitted profile raises the rim and the arch so the load sits on the
+heel and forefoot centres, as on the real insole.
+
+.. code-block:: python
+
+    from mjlab.sensor.footrix_calibration import SOLE_PROFILE
+
+    TactileFootSensorCfg(
+      ...,
+      pattern=TaxelPatternCfg(points=footrix_taxel_points()),
+      sole_profile=SOLE_PROFILE,
+    )
+
+``scripts/tools/calibrate_footrix.py`` refits both from a rosbag of the robot.
 
 Foxglove
 ^^^^^^^^

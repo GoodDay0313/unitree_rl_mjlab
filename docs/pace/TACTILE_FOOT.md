@@ -115,9 +115,57 @@ Things to check with the real insole:
 - **Side.** Lean the robot (or press the insole) toward its left. Both images should
   load the same side. If they are mirrored, use `footrix_taxel_points(mirror=True)`
   in `unitree_g1_flat_tactile_env_cfg`.
-- **Scale.** `--foxglove-newtons-per-count` (default 0.5) turns sim newtons into
-  counts. Tune it until the colours of a still stand match.
+- **Scale.** `--foxglove-newtons-per-count` (default 0.41, measured; see below)
+  turns sim newtons into counts.
 - **Shear.** The sim has none, so its shear lines and readout stay at zero.
+
+## Calibration against the real insole
+
+`mjlab/sensor/footrix_calibration.py` holds two numbers fitted on a rosbag of the
+G1 with both insoles walking on flat ground (Dec 14 2026), and the
+`Mjlab-Velocity-Flat-Tactile-Unitree-G1` task uses them.
+
+- **`NEWTONS_PER_COUNT = 0.41`.** While the robot walks its mean vertical
+  acceleration is zero, so the summed counts of both insoles carry its weight
+  (33.4 kg). The ratio is not a sensor constant: one foot alone gave 0.39 to 0.44
+  on flat ground and 0.26 to 0.44 on gravel, and the summed counts swing about
+  30% within a step while the body hardly accelerates. Read taxel forces as good
+  to about 30%.
+- **`SOLE_PROFILE`**, a height per taxel added to its ray-cast gap
+  (`TactileFootSensorCfg.sole_profile`). On a flat floor every gap is equal, so
+  without it the load spreads over the whole sole. The real insole loads the heel
+  and forefoot centres and hardly the rim or the arch. Fitted on the flat bag and
+  scored on frames left out of the fit:
+
+  | | contact area | peak taxel | distance to the real distribution (half L1) |
+  |---|---|---|---|
+  | real insole | 0.26 | 15 N | 0 |
+  | flat sole (before) | 0.53 | 6 N | 0.58 |
+  | fitted profile | 0.31 | 13 N | 0.17 |
+
+  In the G1 simulation itself, held in the real robot's measured standing pose
+  with both feet carrying its weight, the contact area went from 0.84/0.72 (left
+  /right) to 0.40/0.36 and the peak taxel from 3/4 N to 9/10 N. The rest of the
+  gap to the real 0.22 and 15 N is where the load sits: the solver puts the
+  centre of pressure 25 mm behind the foot centre, the real robot stands 55 mm
+  behind it.
+
+The profile cannot know about stones: on gravel they press into the arch, and in
+simulation the ray-cast gaps of rough terrain do that part.
+
+To recalibrate after remounting the insoles, record a bag with
+`paxini_sensor`, `/imu_broadcaster/imu`, `/joint_states`,
+`/lower_body_controller/cmd_vel` and `/robot_description` while the robot stands
+and walks on flat ground, then:
+
+```bash
+uv sync --extra foxglove
+uv run python scripts/tools/calibrate_footrix.py flat_0.mcap --validate gravel_0.mcap
+```
+
+It finds which `paxini_<n>` is the left foot (their order follows the USB
+adapters), prints both numbers and scores the profile. Paste them into
+`footrix_calibration.py`.
 
 ## Add it to your own task
 

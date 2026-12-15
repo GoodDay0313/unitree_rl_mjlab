@@ -9,7 +9,13 @@ import torch
 from conftest import get_test_device, make_scene_and_sim
 
 from mjlab.envs import ManagerBasedRlEnv
-from mjlab.sensor import ObjRef, TactileFootSensorCfg, TaxelPatternCfg, footrix_layout
+from mjlab.sensor import (
+  ObjRef,
+  TactileFootSensorCfg,
+  TaxelPatternCfg,
+  footrix_calibration,
+  footrix_layout,
+)
 from mjlab.sensor.tactile_foot_sensor import (
   TactileFootSensor,
   TactileModel,
@@ -219,6 +225,48 @@ def test_taxels_over_an_edge_carry_almost_nothing(device):
   assert torch.isfinite(data.taxel_gap[0, 0, ~overhang]).all()
   assert data.taxel_force[0, 0].sum().item() == pytest.approx(PLATE_WEIGHT, rel=0.02)
   assert data.taxel_force[0, 0, overhang].sum().item() == 0.0
+
+
+def test_sole_profile_unloads_raised_taxels_on_flat_ground(device):
+  # Raise the plate's side rows by 6 mm. On flat ground every ray gap is equal, so
+  # only the profile says where the load goes.
+  cfg = _plate_sensor_cfg("resultant_raycast")
+  cfg.diffusion = 0.0
+  pattern = cfg.pattern
+  assert isinstance(pattern, TaxelPatternCfg)
+  positions = pattern.taxel_positions("cpu")
+  side = positions[:, 1].abs() > 0.02
+  cfg.sole_profile = tuple(0.006 if s else 0.0 for s in side.tolist())
+  data = _settle(LOADED_PLATE_XML, cfg, device)
+  force = data.taxel_force[0, 0]
+  assert force.sum().item() == pytest.approx(PLATE_WEIGHT, rel=0.02)
+  # exp(-6 mm / 2 mm): each raised taxel takes 5% of a flat one's share.
+  assert force[side].max() < 0.06 * force[~side].min()
+  # The ray-cast gaps themselves are reported unchanged.
+  assert data.taxel_gap.abs().max() < 0.002
+
+
+def test_sole_profile_validation():
+  frame = (ObjRef(type="site", name="sole", entity="robot"),)
+  with pytest.raises(ValueError, match="sole_profile must be"):
+    TactileFootSensorCfg(
+      name="t", frame=frame, contact_bodies=("foot",), sole_profile=(0.0, -0.001)
+    )
+  cfg = _plate_sensor_cfg()
+  cfg.sole_profile = (0.0,) * 3  # The plate pattern has 40 taxels.
+  with pytest.raises(ValueError, match="3 heights for 40 taxels"):
+    make_scene_and_sim("cpu", LOADED_PLATE_XML, (cfg,), num_envs=1)
+
+
+def test_footrix_calibration_matches_the_layout():
+  assert len(footrix_calibration.SOLE_PROFILE) == footrix_layout.NUM_TAXELS
+  assert min(footrix_calibration.SOLE_PROFILE) == 0.0
+  assert max(footrix_calibration.SOLE_PROFILE) < 0.02
+  assert 0.2 < footrix_calibration.NEWTONS_PER_COUNT < 1.0
+  cfg = unitree_g1_flat_tactile_env_cfg()
+  tactile = next(s for s in cfg.scene.sensors if s.name == "foot_tactile")
+  assert isinstance(tactile, TactileFootSensorCfg)
+  assert tactile.sole_profile == footrix_calibration.SOLE_PROFILE
 
 
 def test_unloaded_foot_reads_zero(device):

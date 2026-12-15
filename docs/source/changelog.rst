@@ -31,6 +31,15 @@ Added
   Foxglove layout made for the robot shows the sim unchanged.
   ``scripts/demos/tactile_tilt_foxglove.json`` is a Foxglove layout with both
   feet side by side, for Foxglove's "Import from file".
+- Added ``TactileFootSensorCfg.sole_profile``, a height per taxel added to its
+  ray-cast gap, so a sole that is not flat (a rim, an arch) loads the right taxels
+  on flat ground.
+- Added ``mjlab.sensor.footrix_calibration`` with the FOOTRIX insole's measured
+  newtons per raw count (0.41) and sole profile, fitted on a rosbag of the real G1
+  walking on flat ground, and ``scripts/tools/calibrate_footrix.py`` to refit them
+  from a new bag. ``Mjlab-Velocity-Flat-Tactile-Unitree-G1`` uses the profile, and
+  the Foxglove streams now default to 0.41 N per count instead of 0.5. The
+  ``foxglove`` extra also installs ``mcap`` and ``mcap-ros2-support`` to read bags.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.

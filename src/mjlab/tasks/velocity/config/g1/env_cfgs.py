@@ -25,6 +25,7 @@ from mjlab.sensor import (
   TerrainHeightSensorCfg,
   footrix_taxel_points,
 )
+from mjlab.sensor.footrix_calibration import SOLE_PROFILE
 from mjlab.tasks.velocity import mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
@@ -298,6 +299,8 @@ def unitree_g1_flat_tactile_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg:
     contact_bodies=tuple(f"{s}_ankle_roll_link" for s in feet),
     contact_secondary=ContactMatch(mode="body", pattern="terrain"),
     pattern=TaxelPatternCfg(points=footrix_taxel_points()),
+    # The real insole's load map on flat ground, measured on the G1.
+    sole_profile=SOLE_PROFILE,
     include_geom_groups=(0,),
   )
   cfg.scene.sensors = (cfg.scene.sensors or ()) + (tactile_cfg,)

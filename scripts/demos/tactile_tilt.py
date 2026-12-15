@@ -38,6 +38,7 @@ import mjlab.tasks  # noqa: F401  (populates the task registry)
 from mjlab.entity import Entity
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import RslRlVecEnvWrapper
+from mjlab.sensor import footrix_calibration
 from mjlab.tasks.registry import load_env_cfg
 from mjlab.utils.lab_api.math import quat_from_euler_xyz
 from mjlab.viewer import NativeMujocoViewer, ViserPlayViewer
@@ -74,7 +75,7 @@ class TiltConfig:
   topic_prefix: str = "/sim"
   """Topic prefix. ``""`` publishes under the real driver's names, so a Foxglove
   layout made for the robot (``/left_foot/image``, ...) shows the sim as is."""
-  newtons_per_count: float = 0.5
+  newtons_per_count: float = footrix_calibration.NEWTONS_PER_COUNT
   """Newtons per raw taxel count in the Foxglove taxels and image."""
   device: str | None = None
 

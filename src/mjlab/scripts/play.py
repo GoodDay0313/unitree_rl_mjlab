@@ -14,6 +14,7 @@ import tyro
 from mjlab.envs import ManagerBasedRlEnv
 from mjlab.rl import MjlabOnPolicyRunner, RslRlVecEnvWrapper
 from mjlab.scripts._cli import maybe_print_top_level_help
+from mjlab.sensor import footrix_calibration
 from mjlab.tasks.registry import list_tasks, load_env_cfg, load_rl_cfg, load_runner_cls
 from mjlab.tasks.tracking.mdp import MotionCommandCfg
 from mjlab.utils.os import get_wandb_checkpoint_path
@@ -56,7 +57,7 @@ class PlayConfig:
   like the real PaXini driver. Needs ``uv sync --extra foxglove``."""
   foxglove_port: int = 8766
   """Foxglove WebSocket port (foxglove_bridge on the robot side uses 8765)."""
-  foxglove_newtons_per_count: float = 0.5
+  foxglove_newtons_per_count: float = footrix_calibration.NEWTONS_PER_COUNT
   """Newtons per raw taxel count when converting sim forces to driver counts."""
   foxglove_mcap: str | None = None
   """Also record the Foxglove topics to this MCAP file."""

@@ -97,6 +97,8 @@ cu126 = ["torch>=2.14.0"]
 cpu = ["torch>=2.14.0"]
 foxglove = [
   "foxglove-sdk>=0.32.2",
+  "mcap>=1.2",
+  "mcap-ros2-support>=0.5",
   "opencv-python-headless>=5.1.0.95",
 ]
 

@@ -25,6 +25,7 @@ This is a force-conserving sensor model, not a resolved pressure simulation.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -282,6 +283,13 @@ class TactileFootSensorCfg(RayCastSensorCfg):
   gap_decay: float = 0.002
   """Decay length of the gap weight in metres."""
 
+  sole_profile: tuple[float, ...] | None = None
+  """Height of each taxel above the lowest part of the sole in metres, in pattern
+  order. It is added to the taxel's ray-cast gap, so raised parts of a real sole
+  (its rim, the arch) carry less of the load on flat ground. ``None`` is a flat
+  sole. ``mjlab.sensor.footrix_calibration.SOLE_PROFILE`` is the one measured for
+  the FOOTRIX insole on the G1, fitted for the default ``gap_decay``."""
+
   normal_power: float = 1.0
   """Exponent on the facing term between the sole normal and the surface normal."""
 
@@ -311,6 +319,11 @@ class TactileFootSensorCfg(RayCastSensorCfg):
       )
     if self.ray_alignment != "base":
       raise ValueError(f"Sensor '{self.name}': taxel rays must rotate with the foot.")
+    if self.sole_profile is not None:
+      if not all(math.isfinite(h) and h >= 0.0 for h in self.sole_profile):
+        raise ValueError(
+          f"Sensor '{self.name}': sole_profile must be finite and nonnegative."
+        )
 
   def build(self) -> TactileFootSensor:
     return TactileFootSensor(self)
@@ -340,6 +353,7 @@ class TactileFootSensor(RayCastSensor):
     ]
     self._taxel_pos: torch.Tensor | None = None
     self._neighbors: torch.Tensor | None = None
+    self._sole_profile: torch.Tensor | None = None
     self._inset: float = 0.0
 
   def _build_contact_sensor(
@@ -387,6 +401,13 @@ class TactileFootSensor(RayCastSensor):
     assert isinstance(pattern, TaxelPatternCfg)
     self._taxel_pos = pattern.taxel_positions(device)
     self._neighbors = nearest_neighbors(self._taxel_pos, self.cfg.num_neighbors)
+    if self.cfg.sole_profile is not None:
+      if len(self.cfg.sole_profile) != self._taxel_pos.shape[0]:
+        raise ValueError(
+          f"Sensor '{self.cfg.name}': sole_profile has {len(self.cfg.sole_profile)} "
+          f"heights for {self._taxel_pos.shape[0]} taxels."
+        )
+      self._sole_profile = torch.tensor(self.cfg.sole_profile, device=device)
     self._inset = pattern.inset
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
@@ -433,9 +454,14 @@ class TactileFootSensor(RayCastSensor):
     # The contact normal is compressive, so its sign convention does not matter.
     normal_force = (force_w * sole_normal_w).sum(dim=-1).abs() * loaded
 
+    # A raised taxel sits that much farther from the surface than its ray says.
+    if self._sole_profile is not None:
+      sole_gaps = gaps + self._sole_profile
+    else:
+      sole_gaps = gaps
     taxels = distribute_resultant_force(
       normal_force,
-      gaps,
+      sole_gaps,
       alignment,
       self._neighbors,
       cfg.gap_decay,
