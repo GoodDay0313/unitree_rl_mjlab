@@ -27,8 +27,9 @@ summed taxel counts times ``NEWTONS_PER_COUNT`` and their force-weighted centre.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import mujoco
 import numpy as np
@@ -39,12 +40,15 @@ from scipy.signal import butter, sosfiltfilt
 from mjlab.asset_zoo.robots.unitree_g1.g1_constants import get_g1_robot_cfg
 from mjlab.entity import Entity
 from mjlab.sensor.footrix_calibration import NEWTONS_PER_COUNT, SOLE_PROFILE
-from mjlab.sensor.footrix_layout import footrix_taxel_points
+from mjlab.sensor.footrix_layout import MODULE_SLICES, footrix_taxel_points
 from mjlab.sensor.tactile_foot_sensor import (
+  TaxelPatternCfg,
+  distribute_contact_forces,
   distribute_resultant_force,
   match_center_of_pressure,
   nearest_neighbors,
 )
+from mjlab.tasks.velocity.config.g1.env_cfgs import GravelSurfaceCfg, footrix_sensor_cfg
 
 FEET = ("left", "right")
 TAXEL_TOPICS = ("/paxini_0/taxels", "/paxini_1/taxels")
@@ -97,6 +101,8 @@ class ReplayConfig:
   assist_rot_kd: float = 30.0
   newtons_per_count: float = NEWTONS_PER_COUNT
   log_hz: float = 100.0
+  gravel_seed: int | None = None
+  """Use a repeatable synthetic heightfield and compare four pressure models."""
 
 
 @dataclass
@@ -113,6 +119,8 @@ class Bag:
   tax_t: list[np.ndarray]  # per foot, left first
   tax: list[np.ndarray]  # per foot [T, N] normal counts
   ctrl_t: np.ndarray  # walking controller messages
+  cmd_t: np.ndarray
+  cmd_speed: np.ndarray
 
 
 def read_bag(path: Path) -> Bag:
@@ -123,8 +131,10 @@ def read_bag(path: Path) -> Bag:
   imu_t, quat, gyro = [], [], []
   tax: dict[str, tuple[list, list]] = {k: ([], []) for k in TAXEL_TOPICS}
   ctrl_t, t_first = [], None
+  cmd_t, cmd_speed = [], []
   topics = ["/joint_states", "/imu_broadcaster/imu", *TAXEL_TOPICS]
   topics.append("/lower_body_controller/debug")
+  topics.append("/lower_body_controller/cmd_vel")
   with open(path, "rb") as f:
     reader = make_reader(f, decoder_factories=[DecoderFactory()])
     summary = reader.get_summary()
@@ -149,6 +159,9 @@ def read_bag(path: Path) -> Bag:
       elif ch.topic in tax:
         tax[ch.topic][0].append(t)
         tax[ch.topic][1].append(np.asarray(m.data, np.float32).reshape(-1, 3)[:, 2])
+      elif ch.topic == "/lower_body_controller/cmd_vel":
+        cmd_t.append(t)
+        cmd_speed.append(abs(m.linear.x) + abs(m.linear.y) + abs(m.angular.z))
       else:
         ctrl_t.append(t)
   if names is None or not imu_t or any(not v[0] for v in tax.values()):
@@ -177,6 +190,8 @@ def read_bag(path: Path) -> Bag:
     tax_t=[np.asarray(tax[k][0]) for k in order],
     tax=[np.asarray(tax[k][1]) for k in order],
     ctrl_t=np.asarray(ctrl_t),
+    cmd_t=np.asarray(cmd_t),
+    cmd_speed=np.asarray(cmd_speed),
   )
 
 
@@ -192,9 +207,18 @@ def gains(name: str) -> tuple[float, float]:
 def build_model(cfg: ReplayConfig) -> mujoco.MjModel:
   """mjlab's G1 (collisions, armature, effort limits) on a floor, real PD gains."""
   spec = Entity(get_g1_robot_cfg()).spec
-  spec.worldbody.add_geom(
-    name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05]
-  )
+  if cfg.gravel_seed is None:
+    spec.worldbody.add_geom(
+      name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, size=[0, 0, 0.05]
+    )
+  else:
+    spec.worldbody.add_body(name="terrain")
+    surface = GravelSurfaceCfg(size=(16.0, 8.0))
+    tile = surface.function(1.0, spec, np.random.default_rng(cfg.gravel_seed))
+    floor = tile.geometries[0].geom
+    assert floor is not None
+    floor.name = "floor"
+    floor.pos[:2] = 0.0
   spec.option.timestep = cfg.timestep
   spec.option.integrator = mujoco.mjtIntegrator.mjINT_IMPLICITFAST
   spec.option.cone = mujoco.mjtCone.mjCONE_PYRAMIDAL
@@ -335,6 +359,7 @@ def main(cfg: ReplayConfig) -> None:
     "site_pos": np.zeros((n_log, 2, 3)),
     "site_mat": np.zeros((n_log, 2, 3, 3)),
   }
+  gravel = GravelReplay(n_log) if cfg.gravel_seed is not None else None
   f6 = np.zeros(6)
   for k in range(len(t)):
     # joints
@@ -367,6 +392,7 @@ def main(cfg: ReplayConfig) -> None:
       log["site_pos"][i] = d.site_xpos[sites]
       log["site_mat"][i] = d.site_xmat[sites].reshape(2, 3, 3)
       grf, mom = np.zeros((2, 3)), np.zeros((2, 3))
+      contacts: list[list[tuple[float, np.ndarray, np.ndarray]]] = [[], []]
       for c in range(d.ncon):
         con = d.contact[c]
         g1, g2 = con.geom1, con.geom2
@@ -383,17 +409,20 @@ def main(cfg: ReplayConfig) -> None:
         f = foot_body.index(body)
         grf[f] += fw
         mom[f] += con.pos * fw[2]
+        if gravel is not None:
+          contacts[f].append((np.linalg.norm(fw), con.pos.copy(), fw))
       log["grf"][i] = grf
       for f in range(2):
         if grf[f, 2] > 1.0:
           pw = mom[f] / grf[f, 2]
           r = d.site_xmat[sites[f]].reshape(3, 3)
           log["cop"][i, f] = (r.T @ (pw - d.site_xpos[sites[f]]))[:2]
+        if gravel is not None:
+          gravel.record(m, d, floor, (i, f), sites[f], contacts[f])
 
   # -- real CoP and summary -----------------------------------------------------
   pts = np.asarray(footrix_taxel_points())
   tl = log["t"] + bag.t0
-  sim_taxels = taxel_forces(log["grf"], log["cop"], log["site_pos"], log["site_mat"])
   real_fz = np.zeros((n_log, 2))
   real_cop = np.full((n_log, 2, 2), np.nan)
   real_taxels = np.zeros((n_log, 2, len(pts)))
@@ -414,6 +443,42 @@ def main(cfg: ReplayConfig) -> None:
     f"max {np.degrees(track).max():.2f} deg ({bag.names[int(np.argmax(track))]})"
   )
   a = np.linalg.norm(log["assist"][:, :3], axis=1)
+  extra: dict[str, Any] = {}
+  if gravel is not None:
+    normal_load = np.abs((log["grf"] * log["site_mat"][..., 2]).sum(-1))
+    models = gravel_taxels(normal_load, gravel)
+    sim_taxels = models.pop("contact_midfoot")  # The rough tactile task's model.
+    # Feet both insoles and sim see loaded, while the pelvis assist is small.
+    compared = (real_fz > 50) & (normal_load > 50) & (a[:, None] < 0.1 * weight)
+    walking = (
+      np.interp(tl, bag.cmd_t, bag.cmd_speed) > 1e-3
+      if bag.cmd_t.size
+      else np.ones(n_log, bool)
+    )
+    extra = dict(
+      gravel_seed=cfg.gravel_seed,
+      taxel_gap=gravel.gaps,
+      taxel_facing=gravel.facing,
+      contact_xy=gravel.point_xy,
+      contact_load=gravel.point_load,
+      contact_centre=gravel.centre,
+      sim_normal_force=normal_load,
+      walking=walking,
+      compared=compared,
+      **{f"{name}_taxels": taxels for name, taxels in models.items()},
+    )
+    compare_gravel(
+      real_taxels,
+      {**models, "contact_midfoot": sim_taxels},
+      normal_load,
+      gravel.centre,
+      compared,
+      walking,
+      log["t"],
+      a / weight,
+    )
+  else:
+    sim_taxels = taxel_forces(log["grf"], log["cop"], log["site_pos"], log["site_mat"])
   print(
     f"pelvis assist force: mean {a.mean() / weight * 100:.1f}% of weight, "
     f"95th pct {np.percentile(a, 95) / weight * 100:.1f}%, vertical mean "
@@ -454,10 +519,184 @@ def main(cfg: ReplayConfig) -> None:
     real_base_quat=quat[::every],
     t0=bag.t0,
     weight=weight,
+    **extra,
   )
   print(f"saved {cfg.out}")
   if cfg.plot is not None:
     plot(cfg.plot, log["t"], sim_fz, real_fz, log["cop"], real_cop, a / weight)
+
+
+class GravelReplay:
+  """Per log sample and foot, the inputs MJLab's FOOTRIX sensor would read.
+
+  The same rays along the sole normal from the same taxel origins, against the
+  same heightfield the feet stand on, and the strongest contacts as the
+  ``per_contact`` model's slots, in the sole frame.
+  """
+
+  def __init__(self, n_log: int):
+    self.cfg = footrix_sensor_cfg(per_contact=True)
+    pattern = self.cfg.pattern
+    assert isinstance(pattern, TaxelPatternCfg)
+    self.inset = pattern.inset
+    self.origins = np.array([(*xy, self.inset) for xy in footrix_taxel_points()])
+    self.gaps = np.full((n_log, 2, len(self.origins)), np.inf)
+    self.facing = np.zeros_like(self.gaps)
+    self.point_xy = np.zeros((n_log, 2, self.cfg.contact_slots, 2))
+    self.point_load = np.zeros(self.point_xy.shape[:-1])
+    self.centre = np.zeros((n_log, 2, 2))
+
+  def record(
+    self,
+    m: mujoco.MjModel,
+    d: mujoco.MjData,
+    floor: int,
+    index: tuple[int, int],
+    site: int,
+    contacts: list[tuple[float, np.ndarray, np.ndarray]],
+  ) -> None:
+    """Store sample ``index = (log row, foot)`` given that foot's floor contacts
+    as ``(force magnitude, world point, world force on the foot)``."""
+    rot = d.site_xmat[site].reshape(3, 3)
+    origin = d.site_xpos[site]
+    direction = -rot[:, 2]
+    normal = np.empty(3)
+    for j, point in enumerate(self.origins @ rot.T + origin):
+      dist = mujoco.mj_rayHfield(m, d, floor, point, direction, normal)
+      if 0 <= dist <= self.cfg.max_distance:
+        self.gaps[index][j] = dist - self.inset
+        self.facing[index][j] = -normal @ direction
+    # Like MJWarp's netforce sensor: the point is the contacts' centroid weighted
+    # by force magnitude. The slots keep the strongest contacts.
+    contacts.sort(key=lambda row: row[0], reverse=True)
+    magnitude = sum(row[0] for row in contacts)
+    if magnitude > 0:
+      centroid = sum(w * p for w, p, _ in contacts) / magnitude
+      self.centre[index] = (centroid - origin) @ rot[:, :2]
+    for j, (_, point, force) in enumerate(contacts[: self.cfg.contact_slots]):
+      self.point_xy[index][j] = (point - origin) @ rot[:, :2]
+      self.point_load[index][j] = abs(force @ direction)
+
+
+def gravel_taxels(force: np.ndarray, gravel: GravelReplay) -> dict[str, np.ndarray]:
+  """Taxel forces ``[T, 2, N]`` of four models from the same recorded inputs.
+
+  - ``resultant``: the flat task's model on the gravel's ray gaps.
+  - ``contact``: ``per_contact`` with a fixed neighbour blend.
+  - ``contact_adaptive``: the blend grows with the relief under the foot.
+  - ``contact_midfoot``: also ``GRAVEL_MIDFOOT_OFFSETS``; the rough tactile task's
+    model.
+  """
+  if not np.isfinite(gravel.gaps).any():
+    raise ValueError("No FOOTRIX rays reached the gravel surface.")
+  task = gravel.cfg
+  variants = {
+    "contact": replace(task, rough_diffusion=None, contact_height_offsets=None),
+    "contact_adaptive": replace(task, contact_height_offsets=None),
+    "contact_midfoot": task,
+  }
+  xy = torch.tensor(footrix_taxel_points(), dtype=torch.float64)
+  neighbors = nearest_neighbors(xy, task.num_neighbors)
+  profile = torch.tensor(SOLE_PROFILE, dtype=torch.float64)
+  maps = {name: np.empty_like(gravel.gaps) for name in ("resultant", *variants)}
+  inputs = (
+    force,
+    gravel.centre,
+    gravel.gaps,
+    gravel.facing,
+    gravel.point_xy,
+    gravel.point_load,
+  )
+  # Bound the [time, feet, slots, taxels] temporaries of long recordings.
+  for start in range(0, len(force), 256):
+    section = slice(start, start + 256)
+    load, target, gaps, facing, points, loads = (
+      torch.from_numpy(x[section]) for x in inputs
+    )
+    taxels = distribute_resultant_force(
+      load,
+      gaps + profile,
+      facing,
+      neighbors,
+      task.gap_decay,
+      task.normal_power,
+      task.diffusion,
+    )
+    maps["resultant"][section] = match_center_of_pressure(taxels, xy, target).numpy()
+    for name, cfg in variants.items():
+      offsets = cfg.contact_height_offsets
+      taxels = distribute_contact_forces(
+        load,
+        gaps,
+        facing,
+        xy,
+        neighbors,
+        points,
+        loads,
+        profile,
+        cfg,
+        None if offsets is None else torch.tensor(offsets, dtype=torch.float64),
+      )
+      maps[name][section] = match_center_of_pressure(taxels, xy, target).numpy()
+  return maps
+
+
+def compare_gravel(
+  real: np.ndarray,
+  models: dict[str, np.ndarray],
+  force: np.ndarray,
+  centre: np.ndarray,
+  compared: np.ndarray,
+  walking: np.ndarray,
+  t: np.ndarray,
+  assist: np.ndarray,
+) -> None:
+  """Print each model's average taxel map against the insoles'.
+
+  The stones under the real feet are unknown, so the maps are compared as averages
+  over the same foot samples, not frame by frame. ``early`` and ``late`` split the
+  walking samples in time at their median and apply the same split to standing.
+  The force error and the centre-of-pressure residual check each model against
+  the sim's own net force and contact centroid.
+  """
+  xy = np.asarray(footrix_taxel_points())
+  walk_times = t[(compared & walking[:, None]).any(1)]
+  late = (t >= (np.median(walk_times) if walk_times.size else np.inf))[:, None]
+  reference = real / np.maximum(real.sum(-1, keepdims=True), 1e-12)
+  for segment, keep in (("walking", walking), ("standing", ~walking)):
+    rows = compared & keep[:, None]
+    if not rows.any():
+      continue
+    print(
+      f"\n{segment}: {rows.sum()} loaded foot samples, pelvis assist mean "
+      f"{100 * assist[rows.any(1)].mean():.1f}% of weight"
+    )
+    print(
+      f"{'mean-map half L1':18s}{'all':>7s}{'early':>7s}{'late':>7s}"
+      "  heel/mid/toe %  area  peak N  max |dF| N  CoP res mean/p95 mm"
+    )
+    for name, values in {"insoles": real, **models}.items():
+      share = values / np.maximum(values.sum(-1, keepdims=True), 1e-12)
+      distance = [
+        0.5 * np.abs(share[r].mean(0) - reference[r].mean(0)).sum()
+        if r.any()
+        else np.nan
+        for r in (rows, rows & ~late, rows & late)
+      ]
+      mean = share[rows].mean(0)
+      regions = "/".join(f"{100 * mean[s].sum():.0f}" for s in MODULE_SLICES)
+      line = (
+        f"{name:18s}{distance[0]:7.3f}{distance[1]:7.3f}{distance[2]:7.3f}"
+        f"  {regions:>14s}  {(values[rows] > 0.5).mean():4.2f}"
+        f"  {values[rows].max(-1).mean():6.1f}"
+      )
+      if name != "insoles":
+        error = np.abs(values[rows].sum(-1) - force[rows]).max()
+        residual = 1e3 * np.linalg.norm(share[rows] @ xy - centre[rows], axis=-1)
+        line += (
+          f"  {error:10.1e}  {residual.mean():.2f}/{np.percentile(residual, 95):.2f}"
+        )
+      print(line)
 
 
 def taxel_forces(

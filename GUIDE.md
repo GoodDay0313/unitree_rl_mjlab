@@ -214,5 +214,8 @@ left_cop_sim_mm = z["sim_cop"][:, 0] * 1e3
 - **Rigid foot.** The sim foot is rigid. Touchdown impacts are sharper than the
   insole shows (about 450 N against 350 N). At push-off the CoP reaches further
   toward the toes than the taxels cover.
-- **Flat floor only.** The sim floor is flat, so a gravel bag replays on flat
-  ground.
+- **Flat floor by default.** `--gravel-seed N` replays on the rough tactile task's
+  gravel heightfield instead (seeded, so `N` picks the stones). The bag does not
+  record where the real stones were, so only average taxel maps can be compared.
+  The comparison is described in
+  [TACTILE_FOOT.md](docs/pace/TACTILE_FOOT.md#rough-ground-and-the-gravel-bag).

@@ -32,7 +32,7 @@ Added
   ``scripts/demos/tactile_tilt_foxglove.json`` is a Foxglove layout with both
   feet side by side, for Foxglove's "Import from file".
 - Added ``TactileFootSensorCfg.sole_profile``, a height per taxel added to its
-  ray-cast gap, so a sole that is not flat (a rim, an arch) loads the right taxels
+  ray-cast gap, so taxels that a real sole loads less (a rim, a midfoot) do so
   on flat ground.
 - Added ``mjlab.sensor.footrix_calibration`` with the FOOTRIX insole's measured
   newtons per raw count (0.41) and sole profile, fitted on a rosbag of the real G1
@@ -46,6 +46,16 @@ Added
   IMU and the loaded foot) and saves each foot's ground reaction force, centre of
   pressure and FOOTRIX taxel forces next to the real insoles'. ``GUIDE.md`` lists
   the commands for the tactile sensor, Foxglove, calibration and this replay.
+- Added ``model="per_contact"`` to ``TactileFootSensor``. Where the rays see uneven
+  ground it places the net force around the foot's strongest solver contacts,
+  widens the neighbour blend with the relief and keeps the blend from crossing a
+  step. On flat ground and smooth slopes it gives the ``resultant_wrench`` taxels.
+  ``Mjlab-Velocity-Rough-Tactile-Unitree-G1`` uses it on a rigid gravel heightfield
+  with the rough task's height scan, and ``real_to_sim_replay.py --gravel-seed``
+  replays a bag on the same gravel and compares the resultant and per-contact models
+  with the insoles. ``footrix_calibration.GRAVEL_MIDFOOT_OFFSETS`` lets contacts
+  load the midfoot module, as the insoles show on gravel. See
+  ``docs/pace/TACTILE_FOOT.md``.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.

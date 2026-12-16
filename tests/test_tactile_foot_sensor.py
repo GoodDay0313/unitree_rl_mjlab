@@ -19,11 +19,18 @@ from mjlab.sensor import (
 from mjlab.sensor.tactile_foot_sensor import (
   TactileFootSensor,
   TactileModel,
+  distribute_contact_forces,
   distribute_resultant_force,
   match_center_of_pressure,
   nearest_neighbors,
+  terrain_relief,
 )
-from mjlab.tasks.velocity.config.g1.env_cfgs import unitree_g1_flat_tactile_env_cfg
+from mjlab.sim import SimulationCfg
+from mjlab.tasks.registry import load_env_cfg
+from mjlab.tasks.velocity.config.g1.env_cfgs import (
+  footrix_sensor_cfg,
+  unitree_g1_flat_tactile_env_cfg,
+)
 
 # A 0.2 m x 0.08 m plate resting on the ground. The plate weighs 2 kg and carries a
 # 2 kg point load 0.08 m ahead of its centre, so the plate's weight is 39.24 N and
@@ -77,7 +84,9 @@ def _plate_sensor_cfg(
 
 
 def _settle(xml: str, cfg: TactileFootSensorCfg, device: str, steps: int = 300):
-  scene, sim = make_scene_and_sim(device, xml, (cfg,), num_envs=2)
+  scene, sim = make_scene_and_sim(
+    device, xml, (cfg,), num_envs=2, sim_cfg=SimulationCfg(njmax=64)
+  )
   for _ in range(steps):
     sim.step()
   sim.sense()
@@ -94,6 +103,218 @@ def _grid(device: str) -> torch.Tensor:
   x = torch.linspace(-0.05, 0.13, 8, device=device)
   y = torch.linspace(-0.03, 0.03, 5, device=device)
   return torch.cartesian_prod(x, y)
+
+
+def test_relief_excludes_slope_and_missing_rays():
+  xy = _grid("cpu")
+  gaps = (xy[:, 0] * 0.25 - xy[:, 1] * 0.1 + 0.015).repeat(3, 1)
+  gaps[0, :4] = torch.inf
+  gaps[1, ::2] += 0.006
+  gaps[2] = torch.inf
+  relief = terrain_relief(gaps, xy)
+  assert relief[0] < 1e-6 and relief[2] == 0
+  assert relief[1] > 0.002
+
+
+def test_local_contacts_preserve_separated_peaks_and_force():
+  xy = _grid("cpu")
+  neighbors = nearest_neighbors(xy, 4)
+  # Same total force and centroid, different support points.
+  centres = torch.tensor([[[-0.03, 0.0], [0.11, 0.0]], [[0.04, 0.0]] * 2])
+  loads = torch.tensor([[50.0, 50.0], [100.0, 0.0]])
+  gaps = torch.zeros(2, 40)
+  gaps[:, ::2] += 0.007
+  gaps[:, -1] = torch.inf
+  force = torch.tensor([100.0, 100.0])
+  cfg = _plate_sensor_cfg("per_contact")
+
+  def run(loads, gaps):
+    return distribute_contact_forces(
+      force, gaps, torch.ones_like(gaps), xy, neighbors, centres, loads, None, cfg
+    )
+
+  local = run(loads, gaps)
+  torch.testing.assert_close(local.sum(-1), force)
+  assert (local >= 0).all() and (local[:, -1] == 0).all()
+  middle = (xy[:, 0] - 0.04).abs() < 0.025
+  assert local[1, middle].sum() > local[0, middle].sum() + 30
+  # Use the net force as the budget even with truncated, unequal contact slots.
+  unequal = run(torch.tensor([[30.0, 5.0], [0.0, 0.0]]), gaps)
+  torch.testing.assert_close(unequal.sum(-1), force)
+  assert unequal[0, xy[:, 0] < 0.04].sum() > 70
+  # No relief, or no rays at all: the resultant distribution.
+  plane = torch.zeros_like(gaps)
+  expected = distribute_resultant_force(force, plane, torch.ones_like(plane), neighbors)
+  torch.testing.assert_close(run(loads, plane), expected)
+  torch.testing.assert_close(run(loads, torch.full_like(gaps, torch.inf)), expected)
+  force.zero_()
+  assert run(loads, gaps).count_nonzero() == 0
+
+
+def test_contact_model_is_the_resultant_model_on_any_plane():
+  # The G1's calibrated flat behaviour survives per-contact mode, including the
+  # midfoot offsets, for a sole tilted up to 31 degrees against the ground.
+  cfg = footrix_sensor_cfg(per_contact=True)
+  assert cfg.contact_height_offsets is not None
+  xy = torch.tensor(footrix_layout.footrix_taxel_points(), dtype=torch.float64)
+  neighbors = nearest_neighbors(xy, cfg.num_neighbors)
+  profile = torch.tensor(footrix_calibration.SOLE_PROFILE, dtype=torch.float64)
+  offsets = torch.tensor(cfg.contact_height_offsets, dtype=torch.float64)
+  slope = torch.tensor([[0.0, 0.0], [0.35, 0.3], [-0.6, 0.2]], dtype=torch.float64)
+  gaps = 0.003 + slope @ (xy - xy.min(0).values).T
+  facing = torch.ones_like(gaps)
+  force = torch.tensor([300.0, 150.0, 80.0], dtype=torch.float64)
+  target = torch.tensor([[-0.02, 0.0], [0.05, 0.01], [-0.06, -0.01]]).double()
+  contacts = torch.tensor([[-0.05, 0.01], [0.06, -0.02]]).double().expand(3, 2, 2)
+  loads = torch.tensor([[40.0, 60.0]] * 3, dtype=torch.float64)
+
+  resultant = distribute_resultant_force(
+    force, gaps + profile, facing, neighbors, cfg.gap_decay, 1.0, cfg.diffusion
+  )
+  contact = distribute_contact_forces(
+    force, gaps, facing, xy, neighbors, contacts, loads, profile, cfg, offsets
+  )
+  torch.testing.assert_close(contact, resultant)
+  torch.testing.assert_close(
+    match_center_of_pressure(contact, xy, target),
+    match_center_of_pressure(resultant, xy, target),
+  )
+
+
+def test_contact_load_does_not_leak_down_a_step():
+  # A 12 mm drop at x = 40 mm with the only contact on the upper side. The
+  # resultant model's blend spills load onto the lower taxels next to the edge.
+  xy = _grid("cpu")
+  neighbors = nearest_neighbors(xy, 4)
+  lower = xy[:, 0] > 0.04
+  gaps = torch.where(lower, 0.012, 0.0).unsqueeze(0)
+  facing = torch.ones_like(gaps)
+  force = torch.tensor([50.0])
+  cfg = _plate_sensor_cfg("per_contact")
+  contact = distribute_contact_forces(
+    force,
+    gaps,
+    facing,
+    xy,
+    neighbors,
+    torch.tensor([[[0.0, 0.0]]]),
+    torch.tensor([[50.0]]),
+    None,
+    cfg,
+  )
+  resultant = distribute_resultant_force(force, gaps, facing, neighbors)
+  torch.testing.assert_close(contact.sum(-1), force)
+  assert resultant[0, lower].sum() > 1.0
+  assert contact[0, lower].sum() < 0.01
+
+
+def test_rough_diffusion_widens_the_blend_only_with_relief():
+  xy = _grid("cpu")
+  neighbors = nearest_neighbors(xy, 4)
+  # About 2 mm RMS of relief, with steps below the blend's edge height.
+  rough = torch.zeros(1, 40)
+  rough[0, ::2] = 0.004
+  force = torch.tensor([60.0])
+  points, loads = torch.tensor([[[0.04, 0.0]]]), torch.tensor([[60.0]])
+
+  def run(gaps, rough_diffusion):
+    cfg = _plate_sensor_cfg("per_contact")
+    cfg.rough_diffusion = rough_diffusion
+    return distribute_contact_forces(
+      force, gaps, torch.ones_like(gaps), xy, neighbors, points, loads, None, cfg
+    )
+
+  narrow, wide = run(rough, None), run(rough, 0.9)
+  torch.testing.assert_close(wide.sum(-1), force)
+  assert wide.max() < 0.9 * narrow.max()
+  plane = torch.zeros_like(rough)
+  torch.testing.assert_close(run(plane, 0.9), run(plane, None))
+
+
+def test_center_of_pressure_beyond_the_support_leaves_the_rest_as_residual():
+  # All the load sits near the heel; the contact centroid asks for 0.3 m, beyond
+  # the front row at 0.13 m. The capped tilt leans the load forward but cannot
+  # reach it, and the rest stays as a finite residual.
+  xy = _grid("cpu")
+  neighbors = nearest_neighbors(xy, 4)
+  gaps = torch.zeros(1, 40)
+  gaps[0, ::2] = 0.006
+  cfg = _plate_sensor_cfg("per_contact")
+  taxels = distribute_contact_forces(
+    torch.tensor([80.0]),
+    gaps,
+    torch.ones_like(gaps),
+    xy,
+    neighbors,
+    torch.tensor([[[-0.04, 0.0]]]),
+    torch.tensor([[80.0]]),
+    None,
+    cfg,
+  )
+  matched = match_center_of_pressure(taxels, xy, torch.tensor([[0.3, 0.0]]))
+  assert torch.isfinite(matched).all() and (matched >= 0).all()
+  torch.testing.assert_close(matched.sum(-1), torch.tensor([80.0]))
+  before, after = (taxels @ xy)[0] / 80.0, (matched @ xy)[0] / 80.0
+  assert before[0] < 0.0 and 0.05 < after[0] <= xy[:, 0].max()
+  assert 0.17 <= 0.3 - after[0] < 0.25
+  assert after[1].abs() < 0.002
+
+
+def test_contact_model_ignores_non_finite_slots_and_rays(device):
+  xy = _grid(device)
+  neighbors = nearest_neighbors(xy, 4)
+  gaps = torch.zeros(2, 40, device=device)
+  gaps[:, ::2] = 0.006
+  gaps[:, 3] = torch.nan
+  force = torch.tensor([70.0, 30.0], device=device)
+  points = torch.tensor(
+    [[[0.0, 0.0], [torch.nan, 0.0], [0.1, 0.0]], [[0.05, 0.0], [0.0, 0.0], [0, 0]]],
+    device=device,
+  )
+  loads = torch.tensor(
+    [[30.0, 50.0, torch.inf], [20.0, -5.0, torch.nan]], device=device
+  )
+  cfg = _plate_sensor_cfg("per_contact")
+
+  def run(points, loads):
+    return distribute_contact_forces(
+      force, gaps, torch.ones_like(gaps), xy, neighbors, points, loads, None, cfg
+    )
+
+  taxels = run(points, loads)
+  assert torch.isfinite(taxels).all() and (taxels >= 0).all()
+  assert (taxels[:, 3] == 0).all()
+  torch.testing.assert_close(taxels.sum(-1), force)
+  # Only the first slot of each foot is valid.
+  torch.testing.assert_close(taxels, run(points[:, :1], loads[:, :1]))
+
+
+def test_contact_model_keeps_load_over_two_raised_pads(device):
+  # Narrow pads at opposite ends leave the central 8 cm unsupported. Their
+  # contact forces must still balance the eccentric load at x = 40 mm.
+  pads = """
+    <geom name="back" type="box" pos="-0.07 0 0.005" size="0.025 0.05 0.005"/>
+    <geom name="front" type="box" pos="0.07 0 0.005" size="0.025 0.05 0.005"/>
+  """
+  xml = LOADED_PLATE_XML.replace('<body name="foot"', pads + '<body name="foot"')
+  xml = xml.replace('pos="0 0 0.012"', 'pos="0 0 0.022"')
+  data = _settle(xml, _plate_sensor_cfg("per_contact"), device)
+  x = data.taxel_pos_b[:, 0]
+  assert (data.taxel_force[..., x.abs() < 0.04].sum(-1) < 0.05 * PLATE_WEIGHT).all()
+  assert (data.taxel_force[..., x > 0.04].sum(-1) > 0.65 * PLATE_WEIGHT).all()
+  assert (data.taxel_force[..., x < -0.04].sum(-1) > 0.08 * PLATE_WEIGHT).all()
+  assert (data.cop_b[..., 0] - 0.04).abs().max() < 0.004
+
+
+def test_contact_parameters_are_validated():
+  with pytest.raises(ValueError, match="rough_diffusion"):
+    TactileFootSensorCfg(name="test", frame=(), rough_diffusion=1.2)
+  with pytest.raises(ValueError, match="contact_sigma"):
+    TactileFootSensorCfg(name="test", frame=(), contact_sigma=0.0)
+  with pytest.raises(ValueError, match="relief_range"):
+    TactileFootSensorCfg(name="test", frame=(), relief_range=(0.002, 0.001))
+  with pytest.raises(ValueError, match="contact_prior_power"):
+    TactileFootSensorCfg(name="test", frame=(), contact_prior_power=0.0)
 
 
 def test_distribution_follows_gap_and_facing_and_conserves_force(device):
@@ -334,3 +555,32 @@ def test_g1_tactile_task_observes_both_feet() -> None:
   assert (features[..., 1] >= 0).all() and (features[..., 1] <= 1).all()
   assert (features[..., 2:].abs() <= 1).all()
   env.close()
+
+
+@pytest.mark.slow
+def test_rough_g1_tactile_rays_and_loads(device):
+  cfg = load_env_cfg("Mjlab-Velocity-Rough-Tactile-Unitree-G1", play=True)
+  cfg.scene.num_envs = 2
+  cfg.seed = 17
+  env = ManagerBasedRlEnv(cfg=cfg, device=device)
+  try:
+    env.reset()
+    for _ in range(15):
+      env.step(torch.zeros(env.action_space.shape, device=device))
+    sensor: TactileFootSensor = env.scene["foot_tactile"]
+    data = sensor.data
+    assert data.taxel_force.shape == (2, 2, 154)
+    assert torch.isfinite(data.taxel_force).all() and (data.taxel_force >= 0).all()
+    assert data.normal_force.max() > 50
+    torch.testing.assert_close(
+      data.taxel_force.sum(-1), data.normal_force, rtol=1e-4, atol=1e-3
+    )
+    # A plane under a tilted foot also gives varying gaps. Remove that plane.
+    gaps = data.taxel_gap[data.taxel_gap.isfinite().all(-1)]
+    design = torch.cat([data.taxel_pos_b, torch.ones(154, 1, device=device)], 1)
+    residual = gaps - (gaps @ torch.linalg.pinv(design).T) @ design.T
+    assert residual.std(-1).max() > 0.0005
+    for group in ("actor", "critic"):
+      assert env.observation_manager.active_terms[group][-1] == "foot_tactile"
+  finally:
+    env.close()

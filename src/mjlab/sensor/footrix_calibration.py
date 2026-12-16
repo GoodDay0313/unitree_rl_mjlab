@@ -19,10 +19,19 @@ sensor's distribution, tilted to the measured centre of pressure, put load on 53
 of the taxels with a 6 N peak, where the insoles showed 26% and 15 N. With the
 profile the simulation gives 31% and 13 N, and the share each taxel takes is
 three times closer to the measurement (half L1 distance 0.58 to 0.17, on frames
-left out of the fit). The rim and the arch come out raised by up to 14 mm and the
-heel and forefoot centres low, as a compliant insole on a rounded sole would. On
-gravel stones press into the arch, which no fixed profile can predict; the
-ray-cast gaps of rough terrain do that part in simulation.
+left out of the fit). The rim and the midfoot module come out up to 14 mm high
+and the heel and forefoot centres low. These are effective heights that say how
+little load a taxel takes on flat ground, not the shape of the G1 sole: under the
+taxels that sole is flat to within 2 mm, and its height correlates 0.16 with the
+profile. Insole construction, sole stiffness, mounting and taxel sensitivity can
+all be part of it, and the profile does not tell them apart.
+
+On gravel the real insoles load the midfoot module far more: about 35% of the
+load while walking, against 7% when walking on the flat bag. Why is not known.
+The simulated foot is flat and rigid, so on rigid gravel it rests on the highest
+stones and its solver contacts put only 12 to 23% of the load near the midfoot.
+``GRAVEL_MIDFOOT_OFFSETS`` is an empirical correction for the ``per_contact``
+model.
 
 Both feet share one profile (they use the same, unmirrored layout) fitted for the
 default ``gap_decay`` of 2 mm. Rerun the script on a new bag after remounting the
@@ -64,3 +73,23 @@ SOLE_PROFILE: tuple[float, ...] = tuple(h * 1e-3 for h in SOLE_PROFILE_MM)
 """``SOLE_PROFILE_MM`` in metres, for ``TactileFootSensorCfg.sole_profile``."""
 
 assert len(SOLE_PROFILE) == footrix_layout.NUM_TAXELS
+
+GRAVEL_MIDFOOT_OFFSETS: tuple[float, ...] = tuple(
+  -0.008 if region == "midfoot" else 0.0
+  for region, points in footrix_layout.MODULES
+  for _ in points
+)
+"""Takes 8 mm off the midfoot module's effective height inside the
+``per_contact`` kernels (``TactileFootSensorCfg.contact_height_offsets``), so
+contacts near the midfoot can load it, as the insoles show on gravel. Flat ground
+does not use the kernels and keeps ``SOLE_PROFILE``. This matches the average map,
+not a mechanism: it does not model why the real midfoot takes more load on gravel.
+
+Chosen on the Dec 14 gravel walk replayed over the 12 mm gravel surrogate
+(``scripts/demos/real_to_sim_replay.py --gravel-seed``): over offsets of 0 to 10 mm,
+kernel widths and prior exponents, 8 to 10 mm fitted best on the first half of the
+walk on terrain seeds 0 and 1. On the second half with seeds 2 and 3 the mean
+taxel map is 0.22 from the insoles' (half L1), against 0.35 without it and 0.39
+for the resultant model. Both halves come from one recording, so this corrects
+the average map for that gravel and that insole mounting. It does not say where
+single stones were."""

@@ -21,15 +21,22 @@ The observation is four numbers per foot, eight in total:
 | area | fraction of taxels that are loaded | 0 to 1 |
 | cop x, cop y | centre of pressure over the sole's half extents | -1 to 1 |
 
+`Mjlab-Velocity-Rough-Tactile-Unitree-G1` is the rough velocity task, with its
+height scan, on rigid gravel, plus the same sensor and observation. There the
+sensor follows the solver's individual contacts (see
+[Rough ground](#rough-ground-and-the-gravel-bag)).
+
 ## Where the code is
 
 | File | What is in it |
 | --- | --- |
 | [`sensor/footrix_layout.py`](../../src/mjlab/sensor/footrix_layout.py) | The PaXini FOOTRIX taxel layout, copied from `locomanip_deploy`'s `paxini_sensor` driver |
-| [`sensor/tactile_foot_sensor.py`](../../src/mjlab/sensor/tactile_foot_sensor.py) | The sensor, the taxel layout, and the two distribution functions |
+| [`sensor/tactile_foot_sensor.py`](../../src/mjlab/sensor/tactile_foot_sensor.py) | The sensor, the taxel layout, and the distribution functions |
+| [`sensor/footrix_calibration.py`](../../src/mjlab/sensor/footrix_calibration.py) | Newtons per count, the sole profile and the gravel midfoot correction |
 | [`envs/mdp/observations.py`](../../src/mjlab/envs/mdp/observations.py) | `tactile_foot_features`, `tactile_foot_taxels` |
-| [`tasks/velocity/config/g1/env_cfgs.py`](../../src/mjlab/tasks/velocity/config/g1/env_cfgs.py) | `unitree_g1_flat_tactile_env_cfg` |
-| [`tests/test_tactile_foot_sensor.py`](../../tests/test_tactile_foot_sensor.py) | A loaded plate with a known answer, an edge overhang, and the G1 task |
+| [`tasks/velocity/config/g1/env_cfgs.py`](../../src/mjlab/tasks/velocity/config/g1/env_cfgs.py) | `unitree_g1_flat_tactile_env_cfg`, `unitree_g1_rough_tactile_env_cfg`, `GravelSurfaceCfg`, `footrix_sensor_cfg` |
+| [`scripts/demos/real_to_sim_replay.py`](../../scripts/demos/real_to_sim_replay.py) | A real walk replayed in physics, on flat ground or the gravel |
+| [`tests/test_tactile_foot_sensor.py`](../../tests/test_tactile_foot_sensor.py) | A loaded plate with a known answer, an edge overhang, raised pads, contact kernels, and both G1 tasks |
 
 ## How the taxel forces are made
 
@@ -136,8 +143,10 @@ G1 with both insoles walking on flat ground (Dec 14 2026), and the
 - **`SOLE_PROFILE`**, a height per taxel added to its ray-cast gap
   (`TactileFootSensorCfg.sole_profile`). On a flat floor every gap is equal, so
   without it the load spreads over the whole sole. The real insole loads the heel
-  and forefoot centres and hardly the rim or the arch. Fitted on the flat bag and
-  scored on frames left out of the fit:
+  and forefoot centres and hardly the rim or the midfoot module. The heights are
+  effective: the G1 sole is flat to within 2 mm under the taxels, so they describe
+  where the insole takes load on flat ground, not the sole's shape. Fitted on the
+  flat bag and scored on frames left out of the fit:
 
   | | contact area | peak taxel | distance to the real distribution (half L1) |
   |---|---|---|---|
@@ -152,8 +161,9 @@ G1 with both insoles walking on flat ground (Dec 14 2026), and the
   centre of pressure 25 mm behind the foot centre, the real robot stands 55 mm
   behind it.
 
-The profile cannot know about stones: on gravel they press into the arch, and in
-simulation the ray-cast gaps of rough terrain do that part.
+The profile is fitted on flat ground. On gravel the insoles load the midfoot
+module far more, which the ray-cast gaps alone do not reproduce in simulation
+(see [Rough ground](#rough-ground-and-the-gravel-bag)).
 
 To recalibrate after remounting the insoles, record a bag with
 `paxini_sensor`, `/imu_broadcaster/imu`, `/joint_states`,
@@ -168,6 +178,132 @@ uv run python scripts/tools/calibrate_footrix.py flat_0.mcap --validate gravel_0
 It finds which `paxini_<n>` is the left foot (their order follows the USB
 adapters), prints both numbers and scores the profile. Paste them into
 `footrix_calibration.py`.
+
+## Rough ground and the gravel bag
+
+On flat ground the ray gaps are equal and the sole profile decides which taxels
+load. On gravel a foot rests on a few stones, and one resultant cannot tell one
+stone under the middle from two at the ends. The rough task's sensor therefore
+uses `model="per_contact"`: each of the foot's strongest solver contacts (up to
+16) spreads its share of the net force around itself, through the same ray and
+profile weights. This only happens where the rays see relief about the sole's best
+plane, so flat ground and smooth slopes give exactly the flat task's taxels. The
+neighbour blend widens from 0.3 to 0.4 with the relief and does not cross a step.
+The [sensor reference](../source/sensors/tactile_foot_sensor.rst) has the details.
+
+The gravel (`GravelSurfaceCfg`) is a rigid heightfield on a 10 mm grid with stones
+of 0 to 12 mm drawn every 25 mm. The task lays 16 m by 16 m of it with flat ground
+around, and the replay uses the same surface for its rays and contacts.
+
+### What the real insoles show on gravel
+
+The Dec 14 gravel bag has no record of where the stones were, so the sim can only
+be compared with the insoles on average. While walking (nonzero `cmd_vel`), the
+real insoles put about 35% of the load on the midfoot module, against 7% when
+walking on the flat bag. Why is not known. The G1 sole is flat, so it is not an
+arch that stones fill; larger or moving real stones, the rubber sole and insole
+giving under point loads, and the taxels responding differently on gravel are all
+possible. The simulated foot is flat and rigid, so on rigid gravel it rests on the
+highest stones, and its solver contacts put only 12 to 23% of the load near the
+midfoot, depending on the terrain seed. On top of that the flat-ground profile
+counts the midfoot about 8 mm high, which leaves it about 5% of the load.
+`GRAVEL_MIDFOOT_OFFSETS` takes those 8 mm off inside the contact kernels only, so
+contacts near the midfoot can load it. It is an empirical correction of the
+average map, not a model of the cause.
+
+### Results
+
+Each row runs the same recorded rays, contacts, net forces and centres of
+pressure through one model. The samples are feet that both the insoles and the
+sim load above 50 N while walking and while the pelvis assist is under 10% of the
+weight: 1022 to 1191 per seed, at a mean assist of 7.3%. Distance is the half L1
+distance between the mean taxel maps (0 equal, 1 disjoint).
+
+| Walking, seeds 0 to 3 | distance | held out | heel/mid/toe % | area | peak taxel |
+| --- | --- | --- | --- | --- | --- |
+| real insoles | 0 | 0 | 30/37/33 | 0.48 to 0.49 | 25 to 26 N |
+| resultant (flat task's model) | 0.37 to 0.40 | 0.39 | 45/5/50 | 0.37 to 0.40 | 33 to 36 N |
+| per contact, fixed blend | 0.33 to 0.36 | 0.35 | 43/9/48 | 0.42 to 0.43 | 26 to 28 N |
+| per contact, adaptive blend | 0.33 to 0.36 | 0.35 | 43/9/48 | 0.43 to 0.44 | 25 to 27 N |
+| per contact, adaptive, midfoot (task) | 0.22 to 0.27 | 0.22 | 33/29/38 | 0.44 to 0.49 | 23 to 27 N |
+
+- **Held out.** The kernel width (32 mm), the prior exponent (0.7) and the 8 mm
+  midfoot offset were chosen on the first half of the walk with terrain seeds 0 and 1.
+  The 0.4 blend matched the first half's area and peak. "held out" is the second
+  half with seeds 2 and 3.
+- **Contacts alone** move the map 0.04 closer and the peak taxel from 33 to 36 N
+  down to 26 to 28 N (real 25 N), but keep the load off the midfoot.
+- **The adaptive blend** barely moves the map. It trades peak force for contact
+  area: from no blend to 0.7, the area goes from 0.41 to 0.48 and the peak from 31
+  to 20 N.
+- **Most of the gain is the midfoot offset.** The resultant model with the same
+  kind of offset on its own ray weights (6 mm, chosen the same way) reaches 0.25
+  held out, but keeps a 32 N peak taxel and 0.41 area. The contact kernels add
+  0.02 and bring the peak and area to the insoles'.
+- **The correction needs the region.** Capping the profile of every taxel inside
+  the kernels instead (at 2 to 14 mm, chosen the same way) reaches only 0.34 held
+  out, like contacts alone. Without the midfoot offset, the best kernel settings on
+  the first half reach 0.32.
+- **What the policy sees.** The eight observed numbers are the net force, the
+  contact area and the centre of pressure. Every model keeps the force and matches
+  the same centre of pressure, so of the eight only the area changes (and the
+  resultant model's centre of pressure on the 1% of samples it misses), from 0.37
+  to 0.40 for the resultant model to 0.44 to 0.49 (insoles 0.48). The full map
+  matters for `tactile_foot_taxels`, Foxglove and sim-to-real comparisons.
+- **Invariants.** In every model the taxels sum to the net force within 3e-13 N.
+  The per-contact models put the centre of pressure on the contact centroid within
+  0.01 mm. The resultant model misses it by more than 5 mm on about 1% of the
+  samples, so its mean residual reaches 0.3 to 0.9 mm on three seeds.
+
+Standing on gravel is not a usable reference. With a zero command the insoles
+carry only 52% of the robot's weight (the sim's feet 97%), their heel module reads
+0 to 5% of it, and their centre of pressure sits 18 to 61 mm ahead of the sim's.
+All models are 0.64 to 0.82 from that map.
+
+The per-contact model costs about 7% more per step than the resultant one (80
+against 75 ms at 1024 environments on a laptop RTX 5070 Ti). The gravel takes about
+30 s to build. 4096 environments of the rough tasks, with or without taxels, do not
+fit in that GPU's 12 GB.
+
+### Reproduce
+
+```bash
+uv sync --extra foxglove  # mcap readers
+BAG=path/to/gravel_last_policy_episode/test1_last_policy_episode_0.mcap
+for seed in 0 1 2 3; do
+  uv run python scripts/demos/real_to_sim_replay.py --bag "$BAG" \
+    --gravel-seed "$seed" --out "logs/footrix_rough/gravel_seed$seed.npz"
+done
+
+# The sensor, then both G1 tasks (slow).
+uv run pytest tests/test_tactile_foot_sensor.py
+
+# Look at it, and a short training run.
+uv run play Mjlab-Velocity-Rough-Tactile-Unitree-G1 --agent zero --num-envs 4
+uv run train Mjlab-Velocity-Rough-Tactile-Unitree-G1 \
+  --env.scene.num-envs 64 --agent.max-iterations 3 --agent.logger tensorboard
+```
+
+Each replay takes about 25 s on a CPU and prints the table above for its seed,
+split into walking and standing and into the two halves of the walk. The npz
+holds every model's taxels (`resultant_taxels`, `contact_taxels`,
+`contact_adaptive_taxels`, and `sim_taxels` for the task's model), the ray gaps and
+the contact slots.
+
+### What this does not show
+
+- **Where stones were.** A closer average map says the model loads the right
+  regions on this gravel. A recording with measured stone positions is needed
+  to check single steps.
+- **Why the midfoot loads.** The offset matches the average map without a cause.
+  Measuring the real stones, or loading each insole module with known weights on
+  gravel, would separate the candidates above.
+- **Other gravel and other insoles.** The midfoot offset and the kernel settings come
+  from one 46 s walk with one insole mounting. The held-out half shares both.
+- **Moving stones and soft ground.** The gravel is rigid and fixed, and the replay
+  pushes the pelvis (11% of the weight on average over the gravel clip, 5.5% on
+  the flat one).
+- **Shear.** As on flat ground, only the normal force is distributed.
 
 ## Add it to your own task
 

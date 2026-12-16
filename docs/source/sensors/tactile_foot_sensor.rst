@@ -73,10 +73,11 @@ Each step, for each foot:
    fixed height per taxel to its gap, for a sole that is not flat.
 4. **Compliance.** Each taxel is blended with the mean of its ``num_neighbors``
    nearest taxels by ``diffusion``, then rescaled so the total is unchanged.
-5. **Centre of pressure.** With ``model="resultant_wrench"`` the distribution is
-   tilted so its centre of pressure equals the foot's own. Each taxel is scaled by
-   ``exp(tilt . xy)``; the two tilt numbers come from ``newton_iterations`` Newton
-   steps. Forces stay nonnegative and unsupported taxels stay at zero.
+5. **Centre of pressure.** With ``model="resultant_wrench"`` or ``"per_contact"``
+   the distribution is tilted so its centre of pressure equals the foot's own.
+   Each taxel is scaled by ``exp(tilt . xy)``; the two tilt numbers come from
+   ``newton_iterations`` Newton steps. Forces stay nonnegative and unsupported
+   taxels stay at zero.
 
 Steps 1 to 4 follow TactileStep (`arXiv 2609.28959
 <https://arxiv.org/abs/2609.28959>`_). The paper does not state its decay length,
@@ -98,12 +99,40 @@ Choosing a model
    * - ``"resultant_raycast"``
      - Net normal force only
      - To reproduce the TactileStep distribution
+   * - ``"per_contact"``
+     - Net normal force, centre of pressure and the solver's contact points
+     - On uneven ground, where one resultant hides several separate supports
 
 Step 5 matters because on a rigid flat sole every gap is equal. The gap weights
 then say which taxels can carry load, but nothing about where the load sits, and
 the plain model spreads a flat contact evenly whatever the weight shift. In
 ``tests/test_tactile_foot_sensor.py`` a plate loaded 4 cm ahead of its centre reads
 a centre of pressure of 4 cm with the default model and about 0 with the plain one.
+
+Uneven ground
+^^^^^^^^^^^^^
+
+A foot on gravel rests on a few stones, and a resultant with its centre of pressure
+looks the same whether the load sits on one stone in the middle or on two at the
+ends. ``model="per_contact"`` also reads up to ``contact_slots`` of the foot's
+strongest solver contacts and changes steps 3 and 4:
+
+- Each contact gets a kernel: the ray weights of step 3 times a Gaussian of width
+  ``contact_sigma`` around the contact, raised to ``contact_prior_power`` and
+  normalized. The kernels are summed with each contact's share of the contact
+  load and scaled to the net normal force, which stays the budget when the slots
+  hold fewer contacts than the solver made.
+- The relief under the foot is the RMS of the ray gaps about their best plane, so
+  a tilted foot or a smooth slope has none. Across ``relief_range`` the kernels
+  replace the step 3 weights and the blend moves from ``diffusion`` to
+  ``rough_diffusion``. On flat ground the model gives exactly the
+  ``"resultant_wrench"`` taxels.
+- The blend skips neighbours more than three ``gap_decay`` above or below a
+  taxel, or without a ray hit, so load does not leak down a step.
+- ``contact_height_offsets`` changes ``sole_profile`` inside the kernels only.
+
+The G1 FOOTRIX settings, and how they compare with real insoles on gravel, are in
+``docs/pace/TACTILE_FOOT.md``.
 
 
 Taxel layout
@@ -151,8 +180,10 @@ forces are in newtons, while the driver publishes raw counts.
 ``NEWTONS_PER_COUNT`` (0.41 N per raw count, from the robot's weight while it walks;
 good to about 30%) and ``SOLE_PROFILE``, a height per taxel for ``sole_profile``.
 On flat ground every ray-cast gap is equal, so a flat sole spreads the load over
-every taxel; the fitted profile raises the rim and the arch so the load sits on the
-heel and forefoot centres, as on the real insole.
+every taxel; the fitted profile gives the rim and the midfoot module larger
+effective heights, so the load sits on the heel and forefoot centres, as on the
+real insole. The G1 sole itself is flat; the heights describe where the insole
+takes load, not the sole's shape.
 
 .. code-block:: python
 
@@ -236,6 +267,10 @@ compressed features to the flat G1 velocity task:
 
 The actor input grows by 8, so checkpoints from the plain flat task do not load.
 
+``Mjlab-Velocity-Rough-Tactile-Unitree-G1`` is the rough G1 task, with its height
+scan, on a 12 mm rigid gravel heightfield and with the same eight features from the
+``"per_contact"`` model.
+
 
 Limits
 ------
@@ -244,6 +279,8 @@ Limits
   is an ankle force-torque estimate or the insole itself.
 - **Rigid contact only.** The force is redistributed, not computed from
   deformation, so the taxel pattern cannot tell a soft surface from a stiff one.
+  With ``"per_contact"`` the load follows the solver's contacts on a rigid foot,
+  which cannot wrap around a stone.
 - **Coverage.** If the foot touches at a point outside the taxel layout, no
   distribution over the taxels can put the centre of pressure there. The tilt is
   capped by ``tilt_limit`` and leans as far as the cap allows.

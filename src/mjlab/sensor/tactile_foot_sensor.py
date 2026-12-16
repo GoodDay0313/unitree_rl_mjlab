@@ -1,8 +1,8 @@
-"""Tactile foot sensor: per-taxel sole forces from each foot's contact resultant.
+"""Tactile foot sensor: per-taxel sole forces from each foot's contacts.
 
-The simulator does not resolve a pressure field under a rigid foot. It gives one
-resultant per foot: a net force and the point it acts through. This sensor spreads
-that resultant over a set of taxels on the sole:
+The simulator does not resolve a pressure field under a rigid foot. It gives a
+resultant per foot, a net force and the point it acts through, and the individual
+contacts behind it. This sensor spreads that load over a set of taxels on the sole:
 
 1. Read the foot's net contact force and its centre of pressure from a native
    MuJoCo contact sensor (``reduce="netforce"``).
@@ -12,8 +12,12 @@ that resultant over a set of taxels on the sole:
    decay in its gap, and normalize so the taxel forces sum to the net normal force.
 4. Blend each taxel with the mean of its nearest neighbours to mimic sole
    compliance.
-5. With ``model="resultant_wrench"``, tilt the distribution so its centre of pressure
-   equals the foot's own.
+5. With ``model="resultant_wrench"`` or ``"per_contact"``, tilt the distribution so
+   its centre of pressure equals the foot's own.
+
+With ``model="per_contact"``, step 3 also places the load around the solver's
+individual contacts where the rays see uneven ground. On flat ground it is the same
+as ``"resultant_wrench"``.
 
 Steps 1 to 4 follow TactileStep (arXiv 2609.28959). The paper does not state its
 decay, neighbour count or blend factor, so the defaults here are ours. Step 5 is an
@@ -49,7 +53,7 @@ from mjlab.sensor.raycast_sensor import (
 )
 from mjlab.utils.lab_api.math import matrix_from_quat
 
-TactileModel = Literal["resultant_wrench", "resultant_raycast"]
+TactileModel = Literal["resultant_wrench", "resultant_raycast", "per_contact"]
 
 
 def distribute_resultant_force(
@@ -96,13 +100,161 @@ def distribute_resultant_force(
     weights.sum(dim=-1, keepdim=True) > 0.0, weights, torch.ones_like(weights)
   )
   taxels = force * weights / weights.sum(dim=-1, keepdim=True)
-  if diffusion > 0.0 and neighbors.shape[-1] > 0:
-    blended = (1.0 - diffusion) * taxels + diffusion * taxels[..., neighbors].mean(
-      dim=-1
-    )
-    total = blended.sum(dim=-1, keepdim=True)
-    taxels = torch.where(total > 0.0, blended * force / total.clamp_min(1e-12), taxels)
-  return taxels
+  if diffusion == 0.0 or neighbors.shape[-1] == 0:
+    return taxels
+  return _diffuse(taxels, neighbors, diffusion, force)
+
+
+def _diffuse(
+  taxels: torch.Tensor,
+  neighbors: torch.Tensor,
+  diffusion: float | torch.Tensor,
+  force: torch.Tensor,
+  surface: torch.Tensor | None = None,
+  edge_height: float = 0.0,
+) -> torch.Tensor:
+  """Blend each taxel with its neighbours' mean and restore the force total.
+
+  With ``surface`` (``[..., N]`` heights, non-finite for no hit), a neighbour more
+  than ``edge_height`` above or below a taxel, or without a hit, does not take
+  part. Load then stays on its own side of a step and off taxels over nothing.
+  """
+  nearby = taxels[..., neighbors]
+  if surface is not None:
+    delta = (surface.unsqueeze(-1) - surface[..., neighbors]).abs()
+    # NaN (both rays missed) and inf compare false and keep the centre value.
+    nearby = torch.where(delta <= edge_height, nearby, taxels.unsqueeze(-1))
+  blended = (1.0 - diffusion) * taxels + diffusion * nearby.mean(-1)
+  total = blended.sum(dim=-1, keepdim=True)
+  return torch.where(total > 0.0, blended * force / total.clamp_min(1e-12), taxels)
+
+
+def _plane_residual(gaps: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+  """``[..., N]`` gaps minus their least-squares plane over the finite hits.
+
+  Taxels without a hit stay ``inf``. The 2x2 normal equations are solved in closed
+  form so a batch needs no host synchronization.
+  """
+  valid = gaps.isfinite()
+  count = valid.sum(-1, keepdim=True).clamp_min(1)
+  height = torch.where(valid, gaps, 0.0)
+  height = (height - height.sum(-1, keepdim=True) / count) * valid
+  centre = (valid.to(positions.dtype) @ positions) / count
+  xy = (positions - centre.unsqueeze(-2)) * valid.unsqueeze(-1)
+  x, y = xy.unbind(-1)
+  xx = x.square().sum(-1) + 1e-10
+  yy = y.square().sum(-1) + 1e-10
+  cross = (x * y).sum(-1)
+  xh, yh = (x * height).sum(-1), (y * height).sum(-1)
+  det = (xx * yy - cross.square()).clamp_min(1e-20)
+  sx = (yy * xh - cross * yh) / det
+  sy = (xx * yh - cross * xh) / det
+  residual = height - sx.unsqueeze(-1) * x - sy.unsqueeze(-1) * y
+  return torch.where(valid, residual, torch.inf)
+
+
+def terrain_relief(gaps: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
+  """``[...]`` RMS of the ray gaps about their best plane, in metres.
+
+  A sole tilted over flat ground, or flat over a smooth slope, has zero relief.
+  Taxels without a hit are left out, and a foot with no hit has zero relief.
+  """
+  return _finite_rms(_plane_residual(gaps, positions))
+
+
+def _finite_rms(values: torch.Tensor) -> torch.Tensor:
+  valid = values.isfinite()
+  square = torch.where(valid, values.square(), 0.0)
+  return (square.sum(-1) / valid.sum(-1).clamp_min(1)).sqrt()
+
+
+def distribute_contact_forces(
+  normal_force: torch.Tensor,
+  gaps: torch.Tensor,
+  alignment: torch.Tensor,
+  positions: torch.Tensor,
+  neighbors: torch.Tensor,
+  contact_xy: torch.Tensor,
+  contact_load: torch.Tensor,
+  profile: torch.Tensor | None,
+  cfg: TactileFootSensorCfg,
+  contact_offsets: torch.Tensor | None = None,
+) -> torch.Tensor:
+  """Share the net normal force around the solver's individual contacts.
+
+  The ray prior of :func:`distribute_resultant_force` (gap plus ``profile``,
+  facing term, no blend) is multiplied, per contact, by a Gaussian of width
+  ``cfg.contact_sigma`` around that contact and normalized over the taxels. The
+  kernels are summed with the contacts' shares of their total load and scaled to
+  ``normal_force``. Contact loads only set shares, so the net force is kept even
+  when the slots hold fewer contacts than the solver made.
+
+  How much of this localized map replaces the prior grows from 0 to 1 across
+  ``cfg.relief_range`` of :func:`terrain_relief`. Flat ground and smooth slopes
+  therefore give exactly the resultant model. The neighbour blend goes from
+  ``cfg.diffusion`` to ``cfg.rough_diffusion`` over the same range and does not
+  cross a height change of more than three ``cfg.gap_decay``.
+
+  Args:
+    normal_force: ``[...]`` net normal force per foot in newtons.
+    gaps: ``[..., N]`` ray-cast gaps in metres, ``inf`` for no hit, without the
+      sole profile.
+    alignment: ``[..., N]`` facing term per taxel.
+    positions: ``[N, 2]`` taxel positions in the sole plane in metres.
+    neighbors: ``[N, K]`` nearest-neighbour indices.
+    contact_xy: ``[..., C, 2]`` contact points in the sole plane in metres.
+    contact_load: ``[..., C]`` contact force along the sole normal. Slots that are
+      empty, zero or non-finite are ignored.
+    profile: ``[N]`` sole profile in metres, or ``None``.
+    cfg: Sensor configuration with the contact parameters.
+    contact_offsets: ``[N]`` height changes in metres added to the profile inside
+      the contact kernels only. Negative values let contacts load raised taxels.
+
+  Returns:
+    ``[..., N]`` nonnegative taxel forces summing to ``normal_force``.
+  """
+  effective = gaps if profile is None else gaps + profile
+  prior = distribute_resultant_force(
+    normal_force, effective, alignment, neighbors, cfg.gap_decay, cfg.normal_power, 0.0
+  )
+  residual = _plane_residual(gaps, positions)
+  relief = _finite_rms(residual)
+  low, high = cfg.relief_range
+  fraction = ((relief - low) / (high - low)).clamp(0.0, 1.0).unsqueeze(-1)
+
+  active = (contact_load > 0) & contact_load.isfinite() & contact_xy.isfinite().all(-1)
+  loads = torch.where(active, contact_load, 0.0)
+  points = torch.where(active.unsqueeze(-1), contact_xy, 0.0)
+  # -|p - c|^2 / 2 up to a per-contact constant, which the softmax drops. This
+  # avoids a [..., C, N, 2] temporary.
+  spatial = points @ positions.T - 0.5 * positions.square().sum(-1)
+  log_prior = prior.clamp_min(1e-30).log().masked_fill(prior <= 0, -1e9)
+  if contact_offsets is not None:
+    log_prior = log_prior - contact_offsets / cfg.gap_decay
+  kernels = torch.softmax(
+    spatial / cfg.contact_sigma**2 + cfg.contact_prior_power * log_prior.unsqueeze(-2),
+    dim=-1,
+  )
+  total = loads.sum(-1, keepdim=True)
+  shares = loads / total.clamp_min(1e-12)
+  localized = (shares.unsqueeze(-2) @ kernels).squeeze(-2) * normal_force.clamp(
+    min=0.0
+  ).unsqueeze(-1)
+  fraction = fraction * (total > 0)
+  taxels = torch.lerp(prior, localized, fraction)
+  if neighbors.shape[-1] == 0:
+    return taxels
+  blend: float | torch.Tensor = cfg.diffusion
+  if cfg.rough_diffusion is not None:
+    blend = cfg.diffusion + fraction * (cfg.rough_diffusion - cfg.diffusion)
+  return _diffuse(
+    taxels,
+    neighbors,
+    blend,
+    normal_force.clamp(min=0.0).unsqueeze(-1),
+    residual,
+    3.0 * cfg.gap_decay,
+  )
 
 
 def match_center_of_pressure(
@@ -278,17 +430,47 @@ class TactileFootSensorCfg(RayCastSensorCfg):
 
   model: TactileModel = "resultant_wrench"
   """``"resultant_raycast"`` is the TactileStep distribution of the force alone.
-  ``"resultant_wrench"`` also matches the foot's centre of pressure."""
+  ``"resultant_wrench"`` also matches the foot's centre of pressure.
+  ``"per_contact"`` also places the load around the solver's individual contacts
+  where the rays see uneven ground (see :func:`distribute_contact_forces`), then
+  matches the centre of pressure."""
+
+  contact_slots: int = 16
+  """``per_contact``: strongest contacts read per foot. The net force is kept even
+  when a foot has more contacts."""
+
+  contact_sigma: float = 0.016
+  """``per_contact``: standard deviation of the Gaussian around each contact, in
+  metres."""
+
+  contact_prior_power: float = 1.0
+  """``per_contact``: exponent on the ray prior inside each contact kernel. Below 1
+  the contact location counts for more than the gaps and the sole profile."""
+
+  contact_height_offsets: tuple[float, ...] | None = None
+  """``per_contact``: one height change per taxel, in metres, added to
+  ``sole_profile`` inside the contact kernels only, so flat ground is unaffected.
+  Negative values let contacts load parts of the sole that a flat floor does not
+  reach."""
+
+  relief_range: tuple[float, float] = (0.0005, 0.0025)
+  """``per_contact``: RMS ray-gap relief about the best plane, in metres, over which
+  the model moves from the resultant distribution to the contact one."""
+
+  rough_diffusion: float | None = None
+  """``per_contact``: neighbour blend at the top of ``relief_range``, reached
+  linearly from ``diffusion``. ``None`` keeps ``diffusion`` everywhere."""
 
   gap_decay: float = 0.002
   """Decay length of the gap weight in metres."""
 
   sole_profile: tuple[float, ...] | None = None
-  """Height of each taxel above the lowest part of the sole in metres, in pattern
-  order. It is added to the taxel's ray-cast gap, so raised parts of a real sole
-  (its rim, the arch) carry less of the load on flat ground. ``None`` is a flat
-  sole. ``mjlab.sensor.footrix_calibration.SOLE_PROFILE`` is the one measured for
-  the FOOTRIX insole on the G1, fitted for the default ``gap_decay``."""
+  """Effective height of each taxel above the sole plane in metres, in pattern
+  order. It is added to the taxel's ray-cast gap, so taxels that a real sole loads
+  less on flat ground (raised, softer or less sensitive ones) carry less of the
+  load. ``None`` is a uniform sole. ``mjlab.sensor.footrix_calibration.SOLE_PROFILE``
+  is the one fitted to the FOOTRIX insoles on the G1 for the default
+  ``gap_decay``."""
 
   normal_power: float = 1.0
   """Exponent on the facing term between the sole normal and the surface normal."""
@@ -311,8 +493,31 @@ class TactileFootSensorCfg(RayCastSensorCfg):
   def __post_init__(self) -> None:
     if not isinstance(self.pattern, TaxelPatternCfg):
       raise ValueError(f"Sensor '{self.name}': pattern must be a TaxelPatternCfg.")
-    if self.model not in ("resultant_wrench", "resultant_raycast"):
+    if self.model not in ("resultant_wrench", "resultant_raycast", "per_contact"):
       raise ValueError(f"Sensor '{self.name}': unknown model {self.model!r}.")
+    if (
+      self.contact_slots < 1
+      or not math.isfinite(self.contact_sigma)
+      or self.contact_sigma <= 0
+    ):
+      raise ValueError(
+        f"Sensor '{self.name}': contact_slots and contact_sigma must be positive."
+      )
+    if not math.isfinite(self.contact_prior_power) or self.contact_prior_power <= 0:
+      raise ValueError(
+        f"Sensor '{self.name}': contact_prior_power must be finite and positive."
+      )
+    if self.contact_height_offsets is not None and not all(
+      math.isfinite(h) for h in self.contact_height_offsets
+    ):
+      raise ValueError(f"Sensor '{self.name}': contact_height_offsets must be finite.")
+    low, high = self.relief_range
+    if not (math.isfinite(high) and 0.0 <= low < high):
+      raise ValueError(
+        f"Sensor '{self.name}': relief_range must satisfy 0 <= low < high."
+      )
+    if self.rough_diffusion is not None and not 0.0 <= self.rough_diffusion <= 1.0:
+      raise ValueError(f"Sensor '{self.name}': rough_diffusion must be in [0, 1].")
     if self.gap_decay <= 0.0 or not 0.0 <= self.diffusion <= 1.0:
       raise ValueError(
         f"Sensor '{self.name}': gap_decay must be positive and diffusion in [0, 1]."
@@ -330,11 +535,12 @@ class TactileFootSensorCfg(RayCastSensorCfg):
 
 
 class TactileFootSensor(RayCastSensor):
-  """Per-taxel sole forces from each foot's contact resultant.
+  """Per-taxel sole forces from each foot's contacts.
 
   Inherits all raycasting from :class:`RayCastSensor` and owns one native contact
-  sensor per foot. Access taxel forces via ``sensor.data.taxel_force`` (shape
-  ``[B, F, N]``).
+  sensor per foot for the resultant, plus one for the strongest contacts with
+  ``model="per_contact"``. Access taxel forces via ``sensor.data.taxel_force``
+  (shape ``[B, F, N]``).
   """
 
   cfg: TactileFootSensorCfg
@@ -351,24 +557,36 @@ class TactileFootSensor(RayCastSensor):
       self._build_contact_sensor(i, frame, body)
       for i, (frame, body) in enumerate(zip(frames, cfg.contact_bodies, strict=True))
     ]
+    self._point_sensors = []
+    if cfg.model == "per_contact":
+      self._point_sensors = [
+        self._build_contact_sensor(i, frame, body, points=True)
+        for i, (frame, body) in enumerate(zip(frames, cfg.contact_bodies, strict=True))
+      ]
+    self._all_contacts = self._contact_sensors + self._point_sensors
     self._taxel_pos: torch.Tensor | None = None
     self._neighbors: torch.Tensor | None = None
     self._sole_profile: torch.Tensor | None = None
+    self._contact_offsets: torch.Tensor | None = None
     self._inset: float = 0.0
 
   def _build_contact_sensor(
-    self, index: int, frame: ObjRef, body: str
+    self, index: int, frame: ObjRef, body: str, *, points: bool = False
   ) -> ContactSensor:
     return ContactSensor(
       ContactSensorCfg(
-        name=f"{self.cfg.name}_contact{index}",
+        name=f"{self.cfg.name}_{'points' if points else 'contact'}{index}",
         primary=ContactMatch(
           mode=self.cfg.contact_mode, pattern=f"^{body}$", entity=frame.entity
         ),
         secondary=self.cfg.contact_secondary,
-        fields=("found", "force", "pos"),
-        reduce="netforce",
-        num_slots=1,
+        # A world-frame force needs the contact frame, so per-contact slots read it.
+        fields=("found", "force", "pos", "normal", "tangent")
+        if points
+        else ("found", "force", "pos"),
+        reduce="maxforce" if points else "netforce",
+        num_slots=self.cfg.contact_slots if points else 1,
+        global_frame=points,
       )
     )
 
@@ -384,7 +602,7 @@ class TactileFootSensor(RayCastSensor):
 
   def edit_spec(self, scene_spec: mujoco.MjSpec, entities: dict[str, Entity]) -> None:
     super().edit_spec(scene_spec, entities)
-    for sensor in self._contact_sensors:
+    for sensor in self._all_contacts:
       sensor.edit_spec(scene_spec, entities)
 
   def initialize(
@@ -395,7 +613,7 @@ class TactileFootSensor(RayCastSensor):
     device: str,
   ) -> None:
     super().initialize(mj_model, model, data, device)
-    for sensor in self._contact_sensors:
+    for sensor in self._all_contacts:
       sensor.initialize(mj_model, model, data, device)
     pattern = self.cfg.pattern
     assert isinstance(pattern, TaxelPatternCfg)
@@ -408,16 +626,22 @@ class TactileFootSensor(RayCastSensor):
           f"heights for {self._taxel_pos.shape[0]} taxels."
         )
       self._sole_profile = torch.tensor(self.cfg.sole_profile, device=device)
+    if self.cfg.contact_height_offsets is not None:
+      if len(self.cfg.contact_height_offsets) != self._taxel_pos.shape[0]:
+        raise ValueError("contact_height_offsets needs one offset per taxel.")
+      self._contact_offsets = torch.tensor(
+        self.cfg.contact_height_offsets, device=device
+      )
     self._inset = pattern.inset
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
-    for sensor in self._contact_sensors:
+    for sensor in self._all_contacts:
       sensor.reset(env_ids)
 
   def update(self, dt: float) -> None:
     super().update(dt)
-    for sensor in self._contact_sensors:
+    for sensor in self._all_contacts:
       sensor.update(dt)
 
   def _contact_resultant(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
@@ -454,27 +678,46 @@ class TactileFootSensor(RayCastSensor):
     # The contact normal is compressive, so its sign convention does not matter.
     normal_force = (force_w * sole_normal_w).sum(dim=-1).abs() * loaded
 
-    # A raised taxel sits that much farther from the surface than its ray says.
-    if self._sole_profile is not None:
-      sole_gaps = gaps + self._sole_profile
+    if self._point_sensors:
+      points, loads = [], []
+      for i, sensor in enumerate(self._point_sensors):
+        contact = sensor.data
+        assert contact.force is not None and contact.pos is not None
+        assert contact.found is not None
+        offset = contact.pos - raw.frame_pos_w[:, i, None, :]
+        points.append(offset @ frame_mat[:, i, :, :2])
+        projected = (contact.force * sole_normal_w[:, i, None, :]).sum(-1).abs()
+        loads.append(projected * (contact.found > 0))
+      taxels = distribute_contact_forces(
+        normal_force,
+        gaps,
+        alignment,
+        self._taxel_pos,
+        self._neighbors,
+        torch.stack(points, 1),
+        torch.stack(loads, 1),
+        self._sole_profile,
+        cfg,
+        self._contact_offsets,
+      )
     else:
-      sole_gaps = gaps
-    taxels = distribute_resultant_force(
-      normal_force,
-      sole_gaps,
-      alignment,
-      self._neighbors,
-      cfg.gap_decay,
-      cfg.normal_power,
-      cfg.diffusion,
-    )
+      sole_gaps = gaps if self._sole_profile is None else gaps + self._sole_profile
+      taxels = distribute_resultant_force(
+        normal_force,
+        sole_gaps,
+        alignment,
+        self._neighbors,
+        cfg.gap_decay,
+        cfg.normal_power,
+        cfg.diffusion,
+      )
 
     offset_w = point_w - raw.frame_pos_w
     contact_cop = torch.einsum("bfji,bfj->bfi", frame_mat, offset_w)[..., :2]
     contact_cop = torch.where(
       (normal_force > 0.0).unsqueeze(-1), contact_cop, torch.zeros_like(contact_cop)
     )
-    if cfg.model == "resultant_wrench":
+    if cfg.model != "resultant_raycast":
       taxels = match_center_of_pressure(
         taxels, self._taxel_pos, contact_cop, cfg.tilt_limit, cfg.newton_iterations
       )
