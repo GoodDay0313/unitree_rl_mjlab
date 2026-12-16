@@ -5,8 +5,8 @@ the real robot, so the two walk in step and their foot forces can be compared
 sample by sample:
 
 - joints: PD on the recorded ``/joint_states`` positions with the real robot's
-  gains, plus the recorded joint torque (``effort``) and the PD's velocity term as
-  feedforward;
+  gains (the ankles' halved by default, see ``ankle_gain_scale``), plus the
+  recorded joint torque (``effort``) and the PD's velocity term as feedforward;
 - pelvis: the bag has no odometry. Its orientation is the IMU's (heading zeroed at
   the start) and its position is rebuilt by pinning the loaded foot's sole to the
   floor (the loaded foot is the one the real insoles see carrying more weight). A
@@ -91,6 +91,12 @@ class ReplayConfig:
   timestep: float = 0.002
   gain_scale: float = 1.0
   """Scales the real kp/kd of the joint PD."""
+  ankle_gain_scale: float = 0.5
+  """Further scales the ankles' kp/kd; 1.0 keeps the real robot's. The recorded
+  torque already holds the real ankle torque, which sets the centre of pressure,
+  and a stiff ankle PD that fights the floor moves it. Against 1.0, 0.5 cut the
+  CoP error by 2 to 4 mm on the flat bag and by 1 to 18 mm on the gravel bag
+  (seeds 0 and 1), with about the same force error."""
   effort_feedforward: bool = True
   """Add the recorded joint torque to the PD."""
   assist_kp: float = 3000.0
@@ -204,6 +210,13 @@ def gains(name: str) -> tuple[float, float]:
   return ARM_GAINS
 
 
+def scaled_gains(name: str, cfg: ReplayConfig) -> tuple[float, float]:
+  """The replay's (kp, kd) for a joint: the real gains times the config's scales."""
+  kp, kd = gains(name)
+  scale = cfg.gain_scale * (cfg.ankle_gain_scale if "ankle" in name else 1.0)
+  return scale * kp, scale * kd
+
+
 def build_model(cfg: ReplayConfig) -> mujoco.MjModel:
   """mjlab's G1 (collisions, armature, effort limits) on a floor, real PD gains."""
   spec = Entity(get_g1_robot_cfg()).spec
@@ -227,7 +240,7 @@ def build_model(cfg: ReplayConfig) -> mujoco.MjModel:
   m = spec.compile()
   for a in range(m.nu):
     name = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, m.actuator_trnid[a, 0])
-    kp, kd = (cfg.gain_scale * g for g in gains(name or ""))
+    kp, kd = scaled_gains(name or "", cfg)
     m.actuator_gainprm[a, 0] = kp
     m.actuator_biasprm[a, :3] = (0.0, -kp, -kd)
   return m
@@ -308,7 +321,7 @@ def main(cfg: ReplayConfig) -> None:
   vadr = np.array([m.jnt_dofadr[j] for j in jids])
   act_of = {int(m.actuator_trnid[a, 0]): a for a in range(m.nu)}
   aidx = np.array([act_of[j] for j in jids])
-  kd_j = np.array([gains(n)[1] * cfg.gain_scale for n in bag.names])
+  kd_j = np.array([scaled_gains(n, cfg)[1] for n in bag.names])
   eff_lim = np.array([m.jnt_actfrcrange[j, 1] or np.inf for j in jids])
   sites = [m.site(f"{s}_foot").id for s in FEET]
   pelvis = m.body("pelvis").id

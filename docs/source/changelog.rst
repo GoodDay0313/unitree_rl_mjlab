@@ -46,6 +46,8 @@ Added
   IMU and the loaded foot) and saves each foot's ground reaction force, centre of
   pressure and FOOTRIX taxel forces next to the real insoles'. ``GUIDE.md`` lists
   the commands for the tactile sensor, Foxglove, calibration and this replay.
+  Its ankle PD gains are half the real robot's (``--ankle-gain-scale``, 1.0 keeps
+  them), which brings the sim CoP closer to the insoles' on both Dec 14 bags.
 - Added ``model="per_contact"`` to ``TactileFootSensor``. Where the rays see uneven
   ground it places the net force around the foot's strongest solver contacts,
   widens the neighbour blend with the relief and keeps the blend from crossing a

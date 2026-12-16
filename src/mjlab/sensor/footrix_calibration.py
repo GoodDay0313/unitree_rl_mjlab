@@ -89,7 +89,8 @@ Chosen on the Dec 14 gravel walk replayed over the 12 mm gravel surrogate
 (``scripts/demos/real_to_sim_replay.py --gravel-seed``): over offsets of 0 to 10 mm,
 kernel widths and prior exponents, 8 to 10 mm fitted best on the first half of the
 walk on terrain seeds 0 and 1. On the second half with seeds 2 and 3 the mean
-taxel map is 0.22 from the insoles' (half L1), against 0.35 without it and 0.39
-for the resultant model. Both halves come from one recording, so this corrects
+taxel map is 0.23 from the insoles' (half L1), against 0.35 without it and 0.40
+for the resultant model (0.22, 0.35 and 0.39 with the replay's earlier, stiffer
+ankles). Both halves come from one recording, so this corrects
 the average map for that gravel and that insole mounting. It does not say where
 single stones were."""

@@ -117,14 +117,14 @@ It takes about 10 s for a 50 s clip on a CPU and needs no GPU or policy.
 ### How it works
 
 - **Joints.** Each joint is driven by a PD on the recorded `/joint_states`
-  position, with the real robot's gains. The recorded torque is added as
-  feedforward.
+  position, with the real robot's gains, the ankles' halved (see "Ankle gains"
+  below). The recorded torque is added as feedforward.
 - **Pelvis.** The bag has no odometry. Orientation comes from the IMU, with the
   start heading set to zero. Position is rebuilt by pinning the sole of the loaded
   foot (the one the insoles see carrying more) to the floor.
 - **Pelvis assist.** A 6-D spring-damper pulls the free-floating pelvis toward
   that pose. The assist force is logged. Without it the replay falls within 1.5 s,
-  since it has no balance feedback. On the flat bag it averages 5.5% of the body
+  since it has no balance feedback. On the flat bag it averages 6.0% of the body
   weight, so the feet carry the robot and the GRF comes from the physics.
 - **Sim forces.** GRF is the sum of each foot's floor contacts. CoP is the
   force-weighted contact point. The taxel forces use the same model as
@@ -147,6 +147,7 @@ the middle of the sole. That is also the frame of `footrix_taxel_points()`.
 | `--assist-kp`, `--assist-kd` | 3000, 300 | pelvis position spring (N/m) and damper |
 | `--assist-rot-kp`, `--assist-rot-kd` | 300, 30 | pelvis orientation spring and damper |
 | `--gain-scale` | 1.0 | scales the real joint PD gains |
+| `--ankle-gain-scale` | 0.5 | further scales the ankles' gains; 1.0 keeps the real robot's (below) |
 | `--no-effort-feedforward` | | drop the recorded torques |
 | `--newtons-per-count` | 0.41 | insole scale |
 | `--timestep`, `--log-hz` | 0.002, 100 | physics step and output rate |
@@ -161,11 +162,11 @@ On the Dec 14 flat bag:
 
 ```
 replaying 32.8-85.7 s of the bag (26436 steps)
-joint tracking rms: legs 0.89 deg, max 2.19 deg (right_ankle_roll_joint)
-pelvis assist force: mean 5.5% of weight, 95th pct 10.4%, vertical mean -4 N
+joint tracking rms: legs 1.01 deg, max 2.46 deg (right_ankle_roll_joint)
+pelvis assist force: mean 6.0% of weight, 95th pct 11.0%, vertical mean -4 N
 sum of foot Fz: sim mean 331 N, real (insoles) 317 N
-left  foot: Fz corr 0.72, rms diff 76 N | CoP x corr 0.84, mean |diff| x 14 mm, y 7 mm
-right foot: Fz corr 0.84, rms diff 59 N | CoP x corr 0.80, mean |diff| x 19 mm, y 12 mm
+left  foot: Fz corr 0.72, rms diff 77 N | CoP x corr 0.88, mean |diff| x 11 mm, y 6 mm
+right foot: Fz corr 0.83, rms diff 60 N | CoP x corr 0.83, mean |diff| x 18 mm, y 5 mm
 ```
 
 How to read these lines:
@@ -176,7 +177,16 @@ How to read these lines:
   follow there, and its forces should not be trusted. On this bag that happens at
   54-55 s, where the real robot stumbles.
 - **Delay.** The correlations do not correct for the insoles' 40 ms delay. Shifted
-  by it, Fz correlates 0.86 / 0.93 and CoP x 0.86 / 0.83.
+  by it, Fz correlates 0.86 / 0.93 and CoP x 0.90 / 0.85.
+- **Ankle gains.** The ankles' PD gains are half the real robot's by default. The
+  recorded torque already holds the real ankle torque, which sets the CoP, and a
+  stiff ankle PD that fights the floor moves it. `--ankle-gain-scale 1.0` keeps
+  the real gains and prints CoP x 14 / 19 mm and y 7 / 12 mm here, with the same
+  Fz. With the insoles' delay removed, the default lowers the mean CoP distance
+  from 20 to 17 mm on the first half of the walk, from 17 to 15 mm on the second
+  half and from 20 to 16 mm standing, and by 1 to 18 mm on the gravel bag. A
+  larger `--gain-scale` tracks the joints closer but makes the CoP worse (whole
+  clip: 27 mm at 2 and 47 mm at 4, against 20 mm).
 
 ### The output file
 

@@ -204,9 +204,9 @@ walking on the flat bag. Why is not known. The G1 sole is flat, so it is not an
 arch that stones fill; larger or moving real stones, the rubber sole and insole
 giving under point loads, and the taxels responding differently on gravel are all
 possible. The simulated foot is flat and rigid, so on rigid gravel it rests on the
-highest stones, and its solver contacts put only 12 to 23% of the load near the
+highest stones, and its solver contacts put only 11 to 24% of the load near the
 midfoot, depending on the terrain seed. On top of that the flat-ground profile
-counts the midfoot about 8 mm high, which leaves it about 5% of the load.
+counts the midfoot about 8 mm high, which leaves it about 6% of the load.
 `GRAVEL_MIDFOOT_OFFSETS` takes those 8 mm off inside the contact kernels only, so
 contacts near the midfoot can load it. It is an empirical correction of the
 average map, not a model of the cause.
@@ -216,49 +216,57 @@ average map, not a model of the cause.
 Each row runs the same recorded rays, contacts, net forces and centres of
 pressure through one model. The samples are feet that both the insoles and the
 sim load above 50 N while walking and while the pelvis assist is under 10% of the
-weight: 1022 to 1191 per seed, at a mean assist of 7.3%. Distance is the half L1
-distance between the mean taxel maps (0 equal, 1 disjoint).
+weight: 1000 to 1182 per seed, at a mean assist of 7.4%. Distance is the half L1
+distance between the mean taxel maps (0 equal, 1 disjoint). The replay runs with
+its default, softer ankles (see `GUIDE.md` section 4).
 
 | Walking, seeds 0 to 3 | distance | held out | heel/mid/toe % | area | peak taxel |
 | --- | --- | --- | --- | --- | --- |
-| real insoles | 0 | 0 | 30/37/33 | 0.48 to 0.49 | 25 to 26 N |
-| resultant (flat task's model) | 0.37 to 0.40 | 0.39 | 45/5/50 | 0.37 to 0.40 | 33 to 36 N |
-| per contact, fixed blend | 0.33 to 0.36 | 0.35 | 43/9/48 | 0.42 to 0.43 | 26 to 28 N |
-| per contact, adaptive blend | 0.33 to 0.36 | 0.35 | 43/9/48 | 0.43 to 0.44 | 25 to 27 N |
-| per contact, adaptive, midfoot (task) | 0.22 to 0.27 | 0.22 | 33/29/38 | 0.44 to 0.49 | 23 to 27 N |
+| real insoles | 0 | 0 | 30/37/33 | 0.48 to 0.50 | 26 N |
+| resultant (flat task's model) | 0.36 to 0.40 | 0.40 | 40/6/54 | 0.38 to 0.39 | 32 to 35 N |
+| per contact, fixed blend | 0.32 to 0.36 | 0.35 | 39/9/52 | 0.43 | 26 to 27 N |
+| per contact, adaptive blend | 0.32 to 0.36 | 0.35 | 39/9/52 | 0.43 to 0.44 | 24 to 25 N |
+| per contact, adaptive, midfoot (task) | 0.21 to 0.23 | 0.23 | 29/28/43 | 0.46 to 0.48 | 22 to 23 N |
 
 - **Held out.** The kernel width (32 mm), the prior exponent (0.7) and the 8 mm
   midfoot offset were chosen on the first half of the walk with terrain seeds 0 and 1.
   The 0.4 blend matched the first half's area and peak. "held out" is the second
-  half with seeds 2 and 3.
-- **Contacts alone** move the map 0.04 closer and the peak taxel from 33 to 36 N
-  down to 26 to 28 N (real 25 N), but keep the load off the midfoot.
+  half with seeds 2 and 3. These settings were chosen on the replay's earlier,
+  stiffer ankles (`--ankle-gain-scale 1.0`), where the held-out distances were
+  0.39, 0.35, 0.35 and 0.22. They were not the lowest first-half distance then
+  either (a 40 mm kernel was 0.01 lower) but matched the insoles' area and peak.
+  The current replay gives the same picture (the 8 mm offset is 0.003 and the 32
+  mm kernel 0.012 above the best first-half distance, which comes with a 0.40 area
+  and a 31 N peak against the insoles' 0.49 and 25 N), so they were kept.
+- **Contacts alone** move the map 0.04 closer and the peak taxel from 32 to 35 N
+  down to 26 to 27 N (real 26 N), but keep the load off the midfoot.
 - **The adaptive blend** barely moves the map. It trades peak force for contact
-  area: from no blend to 0.7, the area goes from 0.41 to 0.48 and the peak from 31
-  to 20 N.
+  area: from no blend to 0.7, the area goes from 0.42 to 0.49 and the peak from 29
+  to 19 N.
 - **Most of the gain is the midfoot offset.** The resultant model with the same
   kind of offset on its own ray weights (6 mm, chosen the same way) reaches 0.25
-  held out, but keeps a 32 N peak taxel and 0.41 area. The contact kernels add
-  0.02 and bring the peak and area to the insoles'.
+  held out, but keeps a 31 N peak taxel and 0.43 area. The contact kernels add
+  0.02, bring the area to the insoles' and the peak to 22 to 23 N, a little under
+  their 26 N.
 - **The correction needs the region.** Capping the profile of every taxel inside
-  the kernels instead (at 2 to 14 mm, chosen the same way) reaches only 0.34 held
+  the kernels instead (at 2 to 14 mm, chosen the same way) reaches only 0.35 held
   out, like contacts alone. Without the midfoot offset, the best kernel settings on
-  the first half reach 0.32.
+  the first half reach 0.35.
 - **What the policy sees.** The eight observed numbers are the net force, the
   contact area and the centre of pressure. Every model keeps the force and matches
   the same centre of pressure, so of the eight only the area changes (and the
-  resultant model's centre of pressure on the 1% of samples it misses), from 0.37
-  to 0.40 for the resultant model to 0.44 to 0.49 (insoles 0.48). The full map
+  resultant model's centre of pressure on the few samples it misses), from 0.38
+  to 0.39 for the resultant model to 0.46 to 0.48 (insoles 0.48 to 0.50). The full map
   matters for `tactile_foot_taxels`, Foxglove and sim-to-real comparisons.
 - **Invariants.** In every model the taxels sum to the net force within 3e-13 N.
   The per-contact models put the centre of pressure on the contact centroid within
-  0.01 mm. The resultant model misses it by more than 5 mm on about 1% of the
-  samples, so its mean residual reaches 0.3 to 0.9 mm on three seeds.
+  0.01 mm. The resultant model misses it by more than 5 mm on 0.1 to 3% of the
+  samples, so its mean residual reaches 2.3 and 4.8 mm on two seeds.
 
 Standing on gravel is not a usable reference. With a zero command the insoles
-carry only 52% of the robot's weight (the sim's feet 97%), their heel module reads
-0 to 5% of it, and their centre of pressure sits 18 to 61 mm ahead of the sim's.
-All models are 0.64 to 0.82 from that map.
+carry only 51% of the robot's weight (the sim's feet 98%), their heel module reads
+0 to 5% of it, and their centre of pressure sits 10 to 19 mm ahead of the sim's.
+All models are 0.59 to 0.78 from that map.
 
 The per-contact model costs about 7% more per step than the resultant one (80
 against 75 ms at 1024 environments on a laptop RTX 5070 Ti). The gravel takes about
@@ -301,8 +309,8 @@ the contact slots.
 - **Other gravel and other insoles.** The midfoot offset and the kernel settings come
   from one 46 s walk with one insole mounting. The held-out half shares both.
 - **Moving stones and soft ground.** The gravel is rigid and fixed, and the replay
-  pushes the pelvis (11% of the weight on average over the gravel clip, 5.5% on
-  the flat one).
+  pushes the pelvis (11 to 12% of the weight on average over the gravel clip, 6%
+  on the flat one).
 - **Shear.** As on flat ground, only the normal force is distributed.
 
 ## Add it to your own task
