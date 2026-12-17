@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+import numpy as np
 import pytest
 import torch
 from conftest import get_test_device, make_scene_and_sim
@@ -16,6 +17,7 @@ from mjlab.sensor import (
   footrix_calibration,
   footrix_layout,
 )
+from mjlab.sensor.cop_correction import CopCorrection, lag_differences
 from mjlab.sensor.tactile_foot_sensor import (
   TactileFootSensor,
   TactileModel,
@@ -584,3 +586,77 @@ def test_rough_g1_tactile_rays_and_loads(device):
       assert env.observation_manager.active_terms[group][-1] == "foot_tactile"
   finally:
     env.close()
+
+
+def test_cop_correction_walks_complete_trees(tmp_path):
+  # One foot, one tree per axis, depth 2. Axis 0 splits on input 0 at 1.0 and
+  # then on input 2 at 0.5; axis 1 is a single leaf, padded with left turns.
+  inf = float("inf")
+  path = tmp_path / "trees.npz"
+  np.savez(
+    path,
+    feature=np.array([[[[0, 2, 2]], [[0, 0, 0]]]]),
+    threshold=np.array([[[[1.0, 0.5, 0.5]], [[inf, inf, inf]]]]),
+    leaf=np.array([[[[1.0, 2.0, 3.0, 4.0]], [[7.0, 7.0, 7.0, 7.0]]]]),
+    baseline=np.array([[10.0, 0.0]]),
+    lags=np.array([]),
+    min_force=np.array(50.0),
+  )
+  correction = CopCorrection.load(path)
+  assert correction.depth == 2 and correction.num_inputs == 3
+  inputs = torch.tensor([[[0.0, 0, 0]], [[0.0, 0, 1]], [[2.0, 0, 0]], [[2.0, 0, 1]]])
+  expected = torch.tensor([[[11.0, 7]], [[12.0, 7]], [[13.0, 7]], [[14.0, 7]]])
+  torch.testing.assert_close(correction(inputs), expected)
+
+
+def test_footrix_cop_correction_file():
+  correction = CopCorrection.load(footrix_calibration.COP_CORRECTION)
+  assert correction.num_feet == 2
+  assert correction.lags == (0.02, 0.06, 0.1)
+  # A foot carrying half the weight under the site, standing still.
+  inputs = torch.tensor([0.0, 0.0, 0.5, *[0.0] * 9]).expand(2, 12)
+  assert correction(inputs).abs().max() < 40.0
+
+
+@pytest.mark.slow
+def test_g1_cop_correction_uses_policy_step_history() -> None:
+  cfg = unitree_g1_flat_tactile_env_cfg()
+  cfg.scene.sensors = tuple(
+    footrix_sensor_cfg(per_contact=False, cop_correction=True)
+    if s.name == "foot_tactile"
+    else s
+    for s in cfg.scene.sensors or ()
+  )
+  cfg.scene.num_envs = 2
+  env = ManagerBasedRlEnv(cfg=cfg, device=get_test_device())
+  sensor: TactileFootSensor = env.scene["foot_tactile"]
+  correction = CopCorrection.load(footrix_calibration.COP_CORRECTION, env.device)
+  robot = env.scene["robot"]
+  weight = float(env.sim.mj_model.body_subtreemass[robot.indexing.root_body_id]) * 9.81
+
+  env.reset()
+  history = []
+  for step in range(12):
+    if step:
+      env.step(torch.zeros(env.action_space.shape, device=env.device))
+    data = sensor.data
+    now = torch.cat(
+      [data.contact_cop_b * 1e3, (data.normal_force / weight)[..., None]], -1
+    )
+    history.insert(0, now)
+    # Lags of 20, 60 and 100 ms are 1, 3 and 5 steps at 50 Hz; before the first
+    # steps the history holds the reset state.
+    padded = torch.stack(history + [history[-1]] * 6)
+    offset = correction(lag_differences(padded, (1, 3, 5))) * 1e-3
+    share = ((data.normal_force - 25.0) / 25.0).clamp(0.0, 1.0)
+    torch.testing.assert_close(
+      data.cop_correction_b, offset * share[..., None], rtol=1e-4, atol=1e-6
+    )
+  # Standing on both feet, the taxels are tilted to the corrected point.
+  data = sensor.data
+  assert (data.normal_force > 100.0).all()
+  assert data.cop_correction_b.abs().max() > 1e-3
+  torch.testing.assert_close(
+    data.cop_b, data.contact_cop_b + data.cop_correction_b, rtol=0.0, atol=2e-3
+  )
+  env.close()

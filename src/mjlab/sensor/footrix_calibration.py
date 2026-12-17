@@ -40,6 +40,8 @@ insoles.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from mjlab.sensor import footrix_layout
 
 NEWTONS_PER_COUNT = 0.41
@@ -94,3 +96,23 @@ for the resultant model (0.22, 0.35 and 0.39 with the replay's earlier, stiffer
 ankles). Both halves come from one recording, so this corrects
 the average map for that gravel and that insole mounting. It does not say where
 single stones were."""
+
+COP_CORRECTION: str = str(Path(__file__).with_name("footrix_cop_correction.npz"))
+"""Learned correction of the solver's centre of pressure toward the insoles, for
+``TactileFootSensorCfg.cop_correction`` (:mod:`mjlab.sensor.cop_correction`). The
+two frames are the left and the right foot, in that order.
+
+Fitted with ``scripts/tools/fit_footrix_cop_correction.py`` on the Dec 14 flat
+walk and on the gravel walk replayed over terrain seeds 0 to 3. Inputs are the
+solver's centre of pressure and normal force and their change over 20, 60 and
+100 ms, one, three and five steps of the 50 Hz G1 tasks. Scored on held-out time
+of those replays, it brings the simulated centre of pressure from 15.6 to 11.6 mm
+of the insoles' on flat ground (16.0 to 10.5 mm in 5-fold blocked
+cross-validation), and from 19.3 to 13.0 mm on gravel, training on the flat walk
+and the first 60% of the gravel walk on seeds 0 and 1 and testing on the rest
+with seeds 2 and 3. The shipped model is fitted on all of it.
+
+The bags were walked by another controller, with the replay's pelvis assist
+under 10% of the weight. On flat ground, holding out the 11 s of steady walking
+made a flat-only correction worse than none, so expect less on gaits unlike
+these."""

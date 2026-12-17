@@ -58,6 +58,16 @@ Added
   with the insoles. ``footrix_calibration.GRAVEL_MIDFOOT_OFFSETS`` lets contacts
   load the midfoot module, as the insoles show on gravel. See
   ``docs/pace/TACTILE_FOOT.md``.
+- Added ``TactileFootSensorCfg.cop_correction``, a learned offset from the
+  solver's centre of pressure toward what the real FOOTRIX insoles report. The
+  taxels are tilted to the corrected point. The offset comes from gradient-boosted
+  trees, evaluated in torch on the solver's centre of pressure, the normal force
+  and their change over 20, 60 and 100 ms, sampled once per environment step.
+  ``footrix_calibration.COP_CORRECTION`` is fitted on the Dec 14 flat and gravel
+  replays and cuts the held-out error from 15.6 to 11.6 mm on flat ground and from
+  19.3 to 13.0 mm on gravel. ``footrix_sensor_cfg(cop_correction=True)`` turns it
+  on for the G1 tasks, and ``scripts/tools/fit_footrix_cop_correction.py`` refits
+  it from replays.
 - The teaching branch has a new-environment tutorial with a minimal
   policy/env loop script and a ``Mjlab-Velocity-Flat-Box-Unitree-G1`` task that
   adds a box and a ``body_to_object_displacement`` observation.

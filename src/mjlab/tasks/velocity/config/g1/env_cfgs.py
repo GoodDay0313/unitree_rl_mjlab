@@ -28,7 +28,11 @@ from mjlab.sensor import (
   TerrainHeightSensorCfg,
   footrix_taxel_points,
 )
-from mjlab.sensor.footrix_calibration import GRAVEL_MIDFOOT_OFFSETS, SOLE_PROFILE
+from mjlab.sensor.footrix_calibration import (
+  COP_CORRECTION,
+  GRAVEL_MIDFOOT_OFFSETS,
+  SOLE_PROFILE,
+)
 from mjlab.tasks.velocity import mdp
 from mjlab.tasks.velocity.mdp import UniformVelocityCommandCfg
 from mjlab.tasks.velocity.velocity_env_cfg import make_velocity_env_cfg
@@ -343,7 +347,9 @@ def unitree_g1_rough_tactile_env_cfg(play: bool = False) -> ManagerBasedRlEnvCfg
   return _add_footrix(cfg, per_contact=True)
 
 
-def footrix_sensor_cfg(*, per_contact: bool) -> TactileFootSensorCfg:
+def footrix_sensor_cfg(
+  *, per_contact: bool, cop_correction: bool = False
+) -> TactileFootSensorCfg:
   """The FOOTRIX sensor of the G1 tactile tasks, also used by the bag replay.
 
   ``per_contact=False`` is the flat task's ``resultant_wrench`` model. With
@@ -352,6 +358,10 @@ def footrix_sensor_cfg(*, per_contact: bool) -> TactileFootSensorCfg:
   Dec 14 gravel walk replayed over :class:`GravelSurfaceCfg` and checked on the
   second half with other terrain seeds; see ``docs/pace/TACTILE_FOOT.md``. On flat
   ground both models give the same taxels.
+
+  ``cop_correction=True`` tilts the taxels to the solver's centre of pressure plus
+  the learned offset toward the real insoles (``footrix_calibration.COP_CORRECTION``).
+  Its history lags are one, three and five 50 Hz policy steps.
   """
   # 1. Add the sensor. The foot sites sit on the sole plane, under the foot's
   # collision capsules. The taxels are those of the PaXini PX-FOOTRIX insole on the
@@ -372,6 +382,7 @@ def footrix_sensor_cfg(*, per_contact: bool) -> TactileFootSensorCfg:
     pattern=TaxelPatternCfg(points=footrix_taxel_points()),
     # The real insole's load map on flat ground, measured on the G1.
     sole_profile=SOLE_PROFILE,
+    cop_correction=COP_CORRECTION if cop_correction else None,
     include_geom_groups=(0,),
   )
 

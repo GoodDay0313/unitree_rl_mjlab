@@ -77,7 +77,8 @@ Each step, for each foot:
    the distribution is tilted so its centre of pressure equals the foot's own.
    Each taxel is scaled by ``exp(tilt . xy)``; the two tilt numbers come from
    ``newton_iterations`` Newton steps. Forces stay nonnegative and unsupported
-   taxels stay at zero.
+   taxels stay at zero. With ``cop_correction`` the target is the solver's centre
+   of pressure plus a learned offset (see below).
 
 Steps 1 to 4 follow TactileStep (`arXiv 2609.28959
 <https://arxiv.org/abs/2609.28959>`_). The paper does not state its decay length,
@@ -108,6 +109,27 @@ then say which taxels can carry load, but nothing about where the load sits, and
 the plain model spreads a flat contact evenly whatever the weight shift. In
 ``tests/test_tactile_foot_sensor.py`` a plate loaded 4 cm ahead of its centre reads
 a centre of pressure of 4 cm with the default model and about 0 with the plain one.
+
+Learned centre-of-pressure correction
+^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+A rigid simulated foot and a real insole do not put the centre of pressure in the
+same place. ``cop_correction`` names a file of gradient-boosted regression trees
+(:mod:`mjlab.sensor.cop_correction`) that predict, per foot, the real minus the
+simulated centre of pressure from the solver's centre of pressure, the normal
+force over the robot's weight, and their change over a few lags. Step 5 then
+tilts to the corrected point, and ``data.cop_correction_b`` holds the offset.
+
+The sensor keeps the history itself. It samples it at each ``sim.sense()``,
+once per environment step, and an environment reset fills it with the current
+values. The file's lags must therefore be whole environment steps; the sensor
+raises otherwise. Below the model's fitted minimum force (50 N for the FOOTRIX
+model) the offset fades out, reaching zero at ``cop_correction_fade`` of it.
+
+``mjlab.sensor.footrix_calibration.COP_CORRECTION`` is the model for the FOOTRIX
+insoles on the G1, with lags of one, three and five 50 Hz policy steps.
+``scripts/tools/fit_footrix_cop_correction.py`` fits a new one from saved
+real-to-sim replays.
 
 Uneven ground
 ^^^^^^^^^^^^^

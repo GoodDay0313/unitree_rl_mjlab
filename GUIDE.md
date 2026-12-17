@@ -10,6 +10,7 @@ the commands to do it. The sections are independent.
 | See sim taxels in Foxglove next to the real insole | [2](#2-foxglove) | `play --foxglove True`, `scripts/demos/tactile_tilt.py` |
 | Refit the insole calibration from a new bag | [3](#3-calibrate-the-insole-from-a-bag) | `scripts/tools/calibrate_footrix.py` |
 | Replay a real walk in sim and get each foot's GRF and CoP | [4](#4-real-to-sim-replay) | `scripts/demos/real_to_sim_replay.py` |
+| Refit the learned CoP correction from replays | [4](#4-real-to-sim-replay) | `scripts/tools/fit_footrix_cop_correction.py` |
 
 The sensor itself is explained in [docs/pace/TACTILE_FOOT.md](docs/pace/TACTILE_FOOT.md)
 and [the sensor reference](docs/source/sensors/tactile_foot_sensor.rst).
@@ -229,3 +230,17 @@ left_cop_sim_mm = z["sim_cop"][:, 0] * 1e3
   record where the real stones were, so only average taxel maps can be compared.
   The comparison is described in
   [TACTILE_FOOT.md](docs/pace/TACTILE_FOOT.md#rough-ground-and-the-gravel-bag).
+
+### Refit the learned CoP correction
+
+The tactile sensor's optional `cop_correction` learns the gap between the sim and
+insole centre of pressure from these output files. After a new bag or a change to
+the replay, refit it from the saved replays:
+
+```bash
+uv run --with scikit-learn python scripts/tools/fit_footrix_cop_correction.py \
+  real_to_sim_flat.npz real_to_sim_gravel_seed0.npz   # any number of clips
+```
+
+It writes `src/mjlab/sensor/footrix_cop_correction.npz`. Its numbers and limits are
+in [TACTILE_FOOT.md](docs/pace/TACTILE_FOOT.md#learned-centre-of-pressure-correction).

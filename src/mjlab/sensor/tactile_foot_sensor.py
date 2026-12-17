@@ -15,6 +15,9 @@ contacts behind it. This sensor spreads that load over a set of taxels on the so
 5. With ``model="resultant_wrench"`` or ``"per_contact"``, tilt the distribution so
    its centre of pressure equals the foot's own.
 
+With ``cop_correction``, step 5 tilts to the solver's centre of pressure plus a
+learned offset toward what the real insoles report (:mod:`mjlab.sensor.cop_correction`).
+
 With ``model="per_contact"``, step 3 also places the load around the solver's
 individual contacts where the rays see uneven ground. On flat ground it is the same
 as ``"resultant_wrench"``.
@@ -44,6 +47,7 @@ from mjlab.sensor.contact_sensor import (
   ContactSensor,
   ContactSensorCfg,
 )
+from mjlab.sensor.cop_correction import CopCorrection, lag_differences
 from mjlab.sensor.raycast_sensor import (
   GridPatternCfg,
   PatternCfg,
@@ -396,6 +400,10 @@ class TactileFootData(RayCastData):
   """[B, F, 2] centre of pressure reported by the contact solver. Zero when
   unloaded."""
 
+  cop_correction_b: torch.Tensor
+  """[B, F, 2] learned offset added to ``contact_cop_b`` before the taxels are
+  tilted to it, in metres. Zero without ``cop_correction``."""
+
   contact_area: torch.Tensor
   """[B, F] fraction of taxels above ``contact_threshold``."""
 
@@ -490,6 +498,19 @@ class TactileFootSensorCfg(RayCastSensorCfg):
   contact_threshold: float = 0.5
   """Taxel force in newtons above which a taxel counts toward ``contact_area``."""
 
+  cop_correction: str | None = None
+  """File of a learned correction of the solver's centre of pressure toward the
+  real insoles (:mod:`mjlab.sensor.cop_correction`). The taxels are then tilted to
+  the corrected point. ``mjlab.sensor.footrix_calibration.COP_CORRECTION`` is the
+  one for the FOOTRIX insoles on the G1, with left and right as the two frames.
+  Its history is sampled at each ``sim.sense()``, once per environment step, so
+  the file's lags must be whole environment steps. Not used by
+  ``"resultant_raycast"``, which does not match the centre of pressure."""
+
+  cop_correction_fade: float = 0.5
+  """Below the correction's fitted ``min_force`` it fades out linearly, reaching
+  zero at this fraction of it."""
+
   def __post_init__(self) -> None:
     if not isinstance(self.pattern, TaxelPatternCfg):
       raise ValueError(f"Sensor '{self.name}': pattern must be a TaxelPatternCfg.")
@@ -524,6 +545,13 @@ class TactileFootSensorCfg(RayCastSensorCfg):
       )
     if self.ray_alignment != "base":
       raise ValueError(f"Sensor '{self.name}': taxel rays must rotate with the foot.")
+    if self.cop_correction is not None and self.model == "resultant_raycast":
+      raise ValueError(
+        f"Sensor '{self.name}': cop_correction needs a model that matches the "
+        "centre of pressure."
+      )
+    if not 0.0 <= self.cop_correction_fade < 1.0:
+      raise ValueError(f"Sensor '{self.name}': cop_correction_fade must be in [0, 1).")
     if self.sole_profile is not None:
       if not all(math.isfinite(h) and h >= 0.0 for h in self.sole_profile):
         raise ValueError(
@@ -569,6 +597,13 @@ class TactileFootSensor(RayCastSensor):
     self._sole_profile: torch.Tensor | None = None
     self._contact_offsets: torch.Tensor | None = None
     self._inset: float = 0.0
+    self._correction: CopCorrection | None = None
+    self._weight = 1.0
+    self._history: torch.Tensor | None = None  # [H, B, F, 3], newest first
+    self._fresh: torch.Tensor | None = None  # [B] history to refill at next sense
+    self._lag_steps: tuple[int, ...] | None = None
+    self._since_sense = 0.0
+    self._cop_offset: torch.Tensor | None = None  # [B, F, 2] metres
 
   def _build_contact_sensor(
     self, index: int, frame: ObjRef, body: str, *, points: bool = False
@@ -633,16 +668,92 @@ class TactileFootSensor(RayCastSensor):
         self.cfg.contact_height_offsets, device=device
       )
     self._inset = pattern.inset
+    if self.cfg.cop_correction is not None:
+      self._init_correction(mj_model, device)
+
+  def _init_correction(self, mj_model: mujoco.MjModel, device: str) -> None:
+    assert self.cfg.cop_correction is not None
+    self._correction = CopCorrection.load(self.cfg.cop_correction, device)
+    F = self.num_frames
+    if self._correction.num_feet != F:
+      raise ValueError(
+        f"Sensor '{self.cfg.name}': cop_correction is for "
+        f"{self._correction.num_feet} feet, the sensor has {F} frames."
+      )
+    # The model's force input is over the weight of the robot the feet belong to.
+    root = int(mj_model.body_rootid[self._frame_infos[0][2]])
+    gravity = float(torch.tensor(mj_model.opt.gravity).norm())
+    self._weight = float(mj_model.body_subtreemass[root]) * gravity
+    # Enough slots for the longest lag even if every physics step were sensed.
+    longest = max(self._correction.lags, default=0.0)
+    slots = 1 + math.ceil(longest / float(mj_model.opt.timestep) - 1e-6)
+    assert self._distances is not None
+    B = self._distances.shape[0]
+    self._history = torch.zeros(slots, B, F, 3, device=device)
+    self._fresh = torch.ones(B, dtype=torch.bool, device=device)
+    self._cop_offset = torch.zeros(B, F, 2, device=device)
 
   def reset(self, env_ids: torch.Tensor | slice | None = None) -> None:
     super().reset(env_ids)
     for sensor in self._all_contacts:
       sensor.reset(env_ids)
+    if self._fresh is not None:
+      self._fresh[slice(None) if env_ids is None else env_ids] = True
 
   def update(self, dt: float) -> None:
     super().update(dt)
     for sensor in self._all_contacts:
       sensor.update(dt)
+    self._since_sense += dt
+
+  def postprocess_rays(self) -> None:
+    super().postprocess_rays()
+    if self._correction is not None:
+      self._update_correction()
+
+  def _update_correction(self) -> None:
+    """Add this sense to the history and evaluate the correction.
+
+    Once per environment step the history moves by one slot. A sense without
+    physics in between (after a reset, or from a viewer) replaces the newest slot.
+    Environments reset since the last sense fill their whole history with the
+    current values, so their lag terms start at zero, as at the start of a
+    training clip.
+    """
+    assert self._correction is not None and self._history is not None
+    assert self._fresh is not None and self._frame_pos_w is not None
+    assert self._frame_quat_w is not None
+    frame_mat = matrix_from_quat(self._frame_quat_w)
+    normal_force, cop, _ = self._sole_resultant(self._frame_pos_w, frame_mat)
+    now = torch.cat([cop * 1e3, (normal_force / self._weight).unsqueeze(-1)], -1)
+    if self._since_sense > 0.0:
+      if self._lag_steps is None:
+        self._lag_steps = self._steps_of_lags(self._since_sense)
+      self._history = self._history.roll(1, dims=0)
+      self._since_sense = 0.0
+    self._history[0] = now
+    self._history = torch.where(
+      self._fresh[None, :, None, None], now.unsqueeze(0), self._history
+    )
+    self._fresh.zero_()
+    steps = self._lag_steps or (0,) * len(self._correction.lags)
+    offset = self._correction(lag_differences(self._history, steps)) * 1e-3
+    full = self._correction.min_force
+    start = self.cfg.cop_correction_fade * full
+    share = ((normal_force - start) / (full - start)).clamp(0.0, 1.0)
+    self._cop_offset = offset * share.unsqueeze(-1)
+
+  def _steps_of_lags(self, period: float) -> tuple[int, ...]:
+    """The correction's lags in senses ``period`` seconds apart."""
+    assert self._correction is not None and self._history is not None
+    steps = tuple(round(lag / period) for lag in self._correction.lags)
+    for lag, k in zip(self._correction.lags, steps, strict=True):
+      if k < 1 or k >= self._history.shape[0] or abs(k * period - lag) > 1e-6:
+        raise ValueError(
+          f"Sensor '{self.cfg.name}': the cop_correction lag of {lag} s is not a "
+          f"whole number of {period} s environment steps."
+        )
+    return steps
 
   def _contact_resultant(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
     """Net force ``[B, F, 3]``, its point of action ``[B, F, 3]`` and a loaded mask."""
@@ -656,6 +767,22 @@ class TactileFootSensor(RayCastSensor):
       found.append(contact.found[:, 0] > 0)
     return torch.stack(forces, dim=1), torch.stack(points, dim=1), torch.stack(found, 1)
 
+  def _sole_resultant(
+    self, frame_pos_w: torch.Tensor, frame_mat: torch.Tensor
+  ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Normal force ``[B, F]``, solver centre of pressure in the sole frame
+    ``[B, F, 2]`` (zero when unloaded) and the sole normal ``[B, F, 3]``."""
+    sole_normal_w = -frame_mat[..., 2]  # Points out of the sole.
+    force_w, point_w, loaded = self._contact_resultant()
+    # The contact normal is compressive, so its sign convention does not matter.
+    normal_force = (force_w * sole_normal_w).sum(dim=-1).abs() * loaded
+    offset_w = point_w - frame_pos_w
+    contact_cop = torch.einsum("bfji,bfj->bfi", frame_mat, offset_w)[..., :2]
+    contact_cop = torch.where(
+      (normal_force > 0.0).unsqueeze(-1), contact_cop, torch.zeros_like(contact_cop)
+    )
+    return normal_force, contact_cop, sole_normal_w
+
   def _compute_data(self) -> TactileFootData:
     raw = super()._compute_data()
     assert self._taxel_pos is not None and self._neighbors is not None
@@ -664,7 +791,9 @@ class TactileFootSensor(RayCastSensor):
     B = raw.distances.shape[0]
 
     frame_mat = matrix_from_quat(raw.frame_quat_w)  # [B, F, 3, 3]
-    sole_normal_w = -frame_mat[..., 2]  # Points out of the sole.
+    normal_force, contact_cop, sole_normal_w = self._sole_resultant(
+      raw.frame_pos_w, frame_mat
+    )
 
     distances = raw.distances.view(B, F, N)
     hit = distances >= 0
@@ -673,10 +802,6 @@ class TactileFootSensor(RayCastSensor):
     )
     surface_normal_w = raw.normals_w.view(B, F, N, 3)
     alignment = -(surface_normal_w * sole_normal_w.unsqueeze(-2)).sum(dim=-1)
-
-    force_w, point_w, loaded = self._contact_resultant()
-    # The contact normal is compressive, so its sign convention does not matter.
-    normal_force = (force_w * sole_normal_w).sum(dim=-1).abs() * loaded
 
     if self._point_sensors:
       points, loads = [], []
@@ -712,14 +837,16 @@ class TactileFootSensor(RayCastSensor):
         cfg.diffusion,
       )
 
-    offset_w = point_w - raw.frame_pos_w
-    contact_cop = torch.einsum("bfji,bfj->bfi", frame_mat, offset_w)[..., :2]
-    contact_cop = torch.where(
-      (normal_force > 0.0).unsqueeze(-1), contact_cop, torch.zeros_like(contact_cop)
+    correction = (
+      torch.zeros_like(contact_cop) if self._cop_offset is None else self._cop_offset
     )
     if cfg.model != "resultant_raycast":
       taxels = match_center_of_pressure(
-        taxels, self._taxel_pos, contact_cop, cfg.tilt_limit, cfg.newton_iterations
+        taxels,
+        self._taxel_pos,
+        contact_cop + correction,
+        cfg.tilt_limit,
+        cfg.newton_iterations,
       )
 
     total = taxels.sum(dim=-1, keepdim=True)
@@ -734,6 +861,7 @@ class TactileFootSensor(RayCastSensor):
       normal_force=normal_force,
       cop_b=cop,
       contact_cop_b=contact_cop,
+      cop_correction_b=correction,
       contact_area=area,
       taxel_pos_b=self._taxel_pos,
     )

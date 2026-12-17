@@ -313,6 +313,60 @@ the contact slots.
   on the flat one).
 - **Shear.** As on flat ground, only the normal force is distributed.
 
+## Learned centre-of-pressure correction
+
+Even with the replay's tuned ankles, the solver's centre of pressure sits about
+16 mm from the insoles' on flat ground and 19 mm on gravel. Contact physics did not
+close that gap. Softer foot contact gained about 1 mm on the flat bag and nothing on
+gravel, and the right setting depends on the floor. The correction is learned
+instead. `TactileFootSensorCfg.cop_correction` adds an offset to the solver's
+centre of pressure before step 5 tilts the taxels to it.
+
+The offset comes from gradient-boosted trees, one ensemble per foot and axis, with
+12 inputs per foot:
+- the solver's centre of pressure x and y;
+- the normal force over the weight;
+- the change of those three over 20, 60 and 100 ms.
+
+Those lags are one, three and five steps of the 50 Hz G1 tasks. The sensor keeps
+the history at each `sim.sense()`, so the lags must be whole policy steps.
+
+```python
+footrix_sensor_cfg(per_contact=False, cop_correction=True)  # in env_cfgs.py
+```
+
+Mean distance from the insoles' centre of pressure, in mm, on time held out from
+the fit. Rows are feet that the insole and the sim both load above 50 N, with the
+pelvis assist under 10% of the weight.
+
+| | flat, test (64 to 86 s) | flat, 5-fold CV | gravel, seeds 2 and 3, last 40% |
+| --- | ---: | ---: | ---: |
+| none | 15.6 | 16.0 | 19.3 |
+| no history | 11.6 | 12.5 | 13.9 |
+| 20/50/100 ms (the study's lags) | 11.6 | 10.6 | 13.0 |
+| **20/60/100 ms (shipped)** | **11.6** | **10.5** | **13.0** |
+| 20/40/100 ms | 11.9 | 10.5 | 13.0 |
+
+The gravel column trains on the flat walk plus the first 60% of the gravel walk on
+seeds 0 and 1. Mixing in gravel rows did not hurt the flat test (11.1 to 12.0 mm
+across mixes). The shipped model is fitted on the whole flat walk and all four
+gravel replays. The trees run in torch and agree with scikit-learn to 1e-5 mm. At
+1024 environments the step time did not change measurably.
+
+Not shown:
+- **Other gaits.** The bags were walked by another controller. On flat ground,
+  holding out the 11 s of steady walking made a flat-only correction worse than
+  none. Under random actions the offsets average 28 mm, against 12 to 25 mm on the
+  replays. No trained walking policy has been checked yet.
+- **Insole delay and noise.** The target is the insoles' centre of pressure moved
+  back by their 40 ms delay, so the corrected sim is not delayed. The tactile
+  observations add neither delay nor noise.
+
+```bash
+uv run --with scikit-learn python scripts/tools/fit_footrix_cop_correction.py \
+  logs/footrix_rough/flat_final.npz logs/footrix_rough/gravel_seed{0,1,2,3}.npz
+```
+
 ## Add it to your own task
 
 Follow the [new-environment tutorial](NEW_ENVIRONMENT_TUTORIAL.md) and copy
